@@ -1,0 +1,16 @@
+# Render — Web Service (não Static Site): o backend precisa de Node + banco.
+# O banco fica no Neon/Supabase (fora do Render) e é ligado via DATABASE_URL.
+services:
+  - type: web
+    name: lotoce-quant
+    runtime: node
+    plan: free
+    rootDir: .
+    buildCommand: npm install
+    startCommand: npm run start:prod
+    envVars:
+      - key: DATABASE_URL
+        sync: false   # cole a connection string do Neon no painel do Render
+      - key: NODE_ENV
+        value: production
+    healthCheckPath: /api/health

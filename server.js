@@ -7,6 +7,11 @@ const multer = require('multer');
 const XLSX = require('xlsx');
 const { Pool } = require('pg');
 const { gerarPrevisualizacao, validarMilhar, classificarSessao, SESSOES_OFICIAIS } = require('./parser/textParser.js');
+const { carregarSerie } = require('./lib/serie.js');
+const { resumoAnalise } = require('./lib/analise.js');
+const { rodarBacktestComCache } = require('./lib/backtest.js');
+const { montarResposta, avaliarPrevisoes } = require('./lib/previsoes.js');
+const { MOTORES } = require('./lib/motores.js');
 
 const app = express();
 app.use(express.json({ limit: '5mb' }));
@@ -36,12 +41,142 @@ async function carregarAliasesConhecidos() {
   return mapa;
 }
 
-function eventDatetimeLogico(dataStr, sessionCode) {
-  // dataStr no formato DD/MM/AAAA. Sem horário oficial disponível na colagem manual,
-  // usa ordenação lógica MANHA < TARDE < NOITE (registrando a origem, seção 19).
+// Normaliza datas vindas de planilhas (texto "DD/MM/AAAA", "AAAA-MM-DD" ou
+// serial do Excel). Devolve "DD/MM/AAAA" ou null — nunca adivinha.
+function normalizarData(valor) {
+  if (valor == null || valor === '') return null;
+  if (valor instanceof Date && !isNaN(valor)) {
+    const p = n => String(n).padStart(2, '0');
+    return `${p(valor.getDate())}/${p(valor.getMonth() + 1)}/${valor.getFullYear()}`;
+  }
+  const s = String(valor).trim();
+  let m = /^(\d{2})[\/\-](\d{2})[\/\-](\d{4})$/.exec(s);
+  if (m) return `${m[1]}/${m[2]}/${m[3]}`;
+  m = /^(\d{4})[\/\-](\d{2})[\/\-](\d{2})$/.exec(s);
+  if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  // serial do Excel (dias desde 30/12/1899)
+  if (/^\d{5}(\.\d+)?$/.test(s)) {
+    const data = new Date(Date.UTC(1899, 11, 30) + Math.floor(parseFloat(s)) * 86400000);
+    const p = n => String(n).padStart(2, '0');
+    return `${p(data.getUTCDate())}/${p(data.getUTCMonth() + 1)}/${data.getUTCFullYear()}`;
+  }
+  return null;
+}
+
+function eventDatetimeLogico(dataStr, sessionCode) {  // dataStr no formato DD/MM/AAAA. Sem horário oficial disponível na colagem manual,
+  // usa ordenação lógica conhecida do regulamento (registrando a origem, seção 19).
   const [d, m, a] = dataStr.split('/');
-  const horaLogica = { MANHA: '09:00:00', TARDE: '14:00:00', NOITE: '19:00:00' }[sessionCode] || '12:00:00';
+  const horaLogica = {
+    MANHA: '11:00:00', TARDE: '14:00:00', TARDE_II: '15:45:00', NOITE: '19:00:00'
+  }[sessionCode] || '12:00:00';
   return `${a}-${m}-${d}T${horaLogica}`;
+}
+
+// ---------------------------------------------------------------------
+// CONFIRMAÇÃO DE IMPORTAÇÃO (compartilhada entre colagem e Excel)
+// Recebe as linhas já validadas na pré-visualização + decisões explícitas
+// de sessão. Grava em transação e audita. Nada é gravado sem confirmação.
+// ---------------------------------------------------------------------
+async function confirmarImportacao(client, { importJobId, linhas, mapeamentosSessao = {}, sobrescreverDuplicados = false, kind }) {
+  // Resolve sessões não mapeadas conforme decisão explícita do usuário
+  const naoMapeadas = new Map();
+  linhas.forEach(l => {
+    if (l.sessaoStatus === 'UNMAPPED' && l.sessaoRaw && !naoMapeadas.has(l.sessaoRaw)) {
+      naoMapeadas.set(l.sessaoRaw, l.sessaoRaw);
+    }
+  });
+
+  for (const [rawValue] of naoMapeadas) {
+    const decisao = mapeamentosSessao[rawValue]; // código oficial | 'NEW' | 'IGNORE'
+    if (!decisao) continue; // segue não mapeada, linhas não gravadas
+
+    let sessionId;
+    let codeAplicado;
+    if (decisao === 'NEW') {
+      const codeNovo = rawValue.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim().replace(/\s+/g, '_');
+      const r = await client.query(
+        `INSERT INTO sessions_config (code, label, sort_order) VALUES ($1,$2, (SELECT COALESCE(MAX(sort_order),0)+1 FROM sessions_config))
+         ON CONFLICT (code) DO UPDATE SET code = EXCLUDED.code RETURNING id`,
+        [codeNovo, rawValue]
+      );
+      sessionId = r.rows[0].id;
+      codeAplicado = codeNovo;
+    } else if (decisao === 'IGNORE') {
+      await client.query(
+        `INSERT INTO session_aliases (raw_value, session_id, decision) VALUES ($1, NULL, 'IGNORED') ON CONFLICT (raw_value) DO NOTHING`,
+        [rawValue]
+      );
+      continue;
+    } else {
+      const r = await client.query('SELECT id FROM sessions_config WHERE code = $1', [decisao]);
+      if (!r.rows.length) continue;
+      sessionId = r.rows[0].id;
+      codeAplicado = decisao;
+      await client.query(
+        `INSERT INTO session_aliases (raw_value, session_id, decision) VALUES ($1, $2, 'MAPPED') ON CONFLICT (raw_value) DO NOTHING`,
+        [rawValue, sessionId]
+      );
+    }
+    linhas.forEach(l => {
+      if (l.sessaoRaw === rawValue) {
+        l.sessaoStatus = 'MAPPED';
+        l.sessaoCode = codeAplicado;
+      }
+    });
+  }
+
+  // Agrupa por (data, sessão) para criar um draw por grupo
+  const grupos = new Map();
+  linhas.forEach(l => {
+    if (!l.valido || l.sessaoStatus !== 'MAPPED' || !l.data) return;
+    const chave = `${l.data}|${l.sessaoCode}`;
+    if (!grupos.has(chave)) grupos.set(chave, []);
+    grupos.get(chave).push(l);
+  });
+
+  let inseridos = 0, ignoradosPorDuplicidade = 0;
+
+  for (const [chave, linhasGrupo] of grupos) {
+    const [data, sessionCode] = chave.split('|');
+    const sessaoRow = await client.query('SELECT id FROM sessions_config WHERE code = $1', [sessionCode]);
+    if (!sessaoRow.rows.length) continue;
+    const sessionId = sessaoRow.rows[0].id;
+
+    const drawExistente = await client.query(
+      `SELECT id FROM draws WHERE draw_date = to_date($1,'DD/MM/YYYY') AND session_id = $2`,
+      [data, sessionId]
+    );
+
+    let drawId;
+    if (drawExistente.rows.length) {
+      drawId = drawExistente.rows[0].id;
+    } else {
+      const novoDraw = await client.query(
+        `INSERT INTO draws (draw_date, session_id, event_datetime, temporal_source, source, import_job_id)
+         VALUES (to_date($1,'DD/MM/YYYY'), $2, $3, 'LOGICAL_SESSION_ORDER', $4, $5) RETURNING id`,
+        [data, sessionId, eventDatetimeLogico(data, sessionCode), kind, importJobId]
+      );
+      drawId = novoDraw.rows[0].id;
+    }
+
+    for (const l of linhasGrupo) {
+      const existente = await client.query(
+        'SELECT number FROM draw_results WHERE draw_id = $1 AND position = $2', [drawId, l.position]
+      );
+      if (existente.rows.length) {
+        if (!sobrescreverDuplicados) { ignoradosPorDuplicidade++; continue; }
+        await client.query('UPDATE draw_results SET number = $1 WHERE draw_id = $2 AND position = $3',
+          [l.numero, drawId, l.position]);
+      } else {
+        await client.query('INSERT INTO draw_results (draw_id, position, number) VALUES ($1,$2,$3)',
+          [drawId, l.position, l.numero]);
+      }
+      inseridos++;
+    }
+  }
+
+  await client.query(`UPDATE import_jobs SET status='CONFIRMED', confirmed_at=now() WHERE id=$1`, [importJobId]);
+  return { inseridos, ignoradosPorDuplicidade };
 }
 
 // ---------------------------------------------------------------------
@@ -94,99 +229,13 @@ app.post('/api/import/paste/confirm', async (req, res) => {
     const preview = gerarPrevisualizacao(texto, aliasesConhecidos);
 
     await client.query('BEGIN');
-
-    // Resolve sessões não mapeadas conforme decisão explícita do usuário nesta confirmação
-    for (const naoMapeada of preview.sessoesNaoMapeadas) {
-      const decisao = mapeamentosSessao[naoMapeada.rawValue]; // 'MANHA' | 'TARDE' | 'NOITE' | 'NEW' | 'IGNORE'
-      if (!decisao) continue; // segue não mapeada, linhas correspondentes não serão gravadas
-
-      let sessionId;
-      if (decisao === 'NEW') {
-        const codeNovo = naoMapeada.normalized.replace(/\s+/g, '_');
-        const r = await client.query(
-          `INSERT INTO sessions_config (code, label, sort_order) VALUES ($1,$2, (SELECT COALESCE(MAX(sort_order),0)+1 FROM sessions_config))
-           ON CONFLICT (code) DO UPDATE SET code = EXCLUDED.code RETURNING id`,
-          [codeNovo, naoMapeada.rawValue]
-        );
-        sessionId = r.rows[0].id;
-      } else if (decisao === 'IGNORE') {
-        await client.query(
-          `INSERT INTO session_aliases (raw_value, session_id, decision) VALUES ($1, NULL, 'IGNORED') ON CONFLICT (raw_value) DO NOTHING`,
-          [naoMapeada.rawValue]
-        );
-        continue;
-      } else {
-        const r = await client.query('SELECT id FROM sessions_config WHERE code = $1', [decisao]);
-        sessionId = r.rows[0].id;
-        await client.query(
-          `INSERT INTO session_aliases (raw_value, session_id, decision) VALUES ($1, $2, 'MAPPED') ON CONFLICT (raw_value) DO NOTHING`,
-          [naoMapeada.rawValue, sessionId]
-        );
-      }
-      // aplica a decisão às linhas deste lote
-      preview.linhas.forEach(l => {
-        if (l.sessaoRaw === naoMapeada.rawValue) {
-          l.sessaoStatus = 'MAPPED';
-          l.sessaoCode = decisao === 'NEW' ? naoMapeada.normalized.replace(/\s+/g, '_') : decisao;
-        }
-      });
-    }
-
-    // agrupa por (data, sessão) para criar um draw por grupo
-    const grupos = new Map();
-    preview.linhas.forEach(l => {
-      if (!l.valido || l.sessaoStatus !== 'MAPPED' || !l.data) return;
-      const chave = `${l.data}|${l.sessaoCode}`;
-      if (!grupos.has(chave)) grupos.set(chave, []);
-      grupos.get(chave).push(l);
+    const r = await confirmarImportacao(client, {
+      importJobId, linhas: preview.linhas, mapeamentosSessao, sobrescreverDuplicados, kind: 'MANUAL_PASTE'
     });
-
-    let inseridos = 0, ignoradosPorDuplicidade = 0;
-
-    for (const [chave, linhas] of grupos) {
-      const [data, sessionCode] = chave.split('|');
-      const sessaoRow = await client.query('SELECT id FROM sessions_config WHERE code = $1', [sessionCode]);
-      if (!sessaoRow.rows.length) continue;
-      const sessionId = sessaoRow.rows[0].id;
-
-      const drawExistente = await client.query(
-        `SELECT id FROM draws WHERE draw_date = to_date($1,'DD/MM/YYYY') AND session_id = $2`,
-        [data, sessionId]
-      );
-
-      let drawId;
-      if (drawExistente.rows.length) {
-        drawId = drawExistente.rows[0].id;
-      } else {
-        const novoDraw = await client.query(
-          `INSERT INTO draws (draw_date, session_id, event_datetime, temporal_source, source, import_job_id)
-           VALUES (to_date($1,'DD/MM/YYYY'), $2, $3, 'LOGICAL_SESSION_ORDER', 'MANUAL_PASTE', $4) RETURNING id`,
-          [data, sessionId, eventDatetimeLogico(data, sessionCode), importJobId]
-        );
-        drawId = novoDraw.rows[0].id;
-      }
-
-      for (const l of linhas) {
-        const existente = await client.query(
-          'SELECT number FROM draw_results WHERE draw_id = $1 AND position = $2', [drawId, l.position]
-        );
-        if (existente.rows.length) {
-          if (!sobrescreverDuplicados) { ignoradosPorDuplicidade++; continue; }
-          await client.query('UPDATE draw_results SET number = $1 WHERE draw_id = $2 AND position = $3',
-            [l.numero, drawId, l.position]);
-        } else {
-          await client.query('INSERT INTO draw_results (draw_id, position, number) VALUES ($1,$2,$3)',
-            [drawId, l.position, l.numero]);
-        }
-        inseridos++;
-      }
-    }
-
-    await client.query(`UPDATE import_jobs SET status='CONFIRMED', confirmed_at=now() WHERE id=$1`, [importJobId]);
     await client.query('COMMIT');
 
-    await registrarAuditoria('IMPORT', { importJobId, inseridos, ignoradosPorDuplicidade, kind: 'MANUAL_PASTE' });
-    res.json({ ok: true, inseridos, ignoradosPorDuplicidade });
+    await registrarAuditoria('IMPORT', { importJobId, ...r, kind: 'MANUAL_PASTE' });
+    res.json({ ok: true, ...r });
   } catch (e) {
     await client.query('ROLLBACK');
     res.status(500).json({ erro: 'Falha ao confirmar importação.', detalhe: e.message });
@@ -231,11 +280,17 @@ app.post('/api/import/excel/preview', upload.single('arquivo'), async (req, res)
 
         const sessaoInfo = classificarSessao(sessaoRaw, SESSOES_OFICIAIS, aliasesConhecidos);
         const validacao = validarMilhar(milharRaw);
+        const dataNormalizada = normalizarData(linha[idxData]);
+        const posicao = parseInt(posicaoRaw, 10);
+        const posicaoValida = Number.isInteger(posicao) && posicao >= 1 && posicao <= 10;
 
         linhasTotais.push({
-          aba: nomeAba, data: dataRaw, sessaoRaw, sessaoStatus: sessaoInfo.status, sessaoCode: sessaoInfo.code || null,
-          position: parseInt(posicaoRaw, 10) || null, numero: validacao.number, valorOriginal: milharRaw,
-          corrigidoComZero: !!validacao.corrigido, valido: validacao.valid, erro: validacao.error
+          aba: nomeAba, data: dataNormalizada, dataOriginal: dataRaw,
+          sessaoRaw, sessaoStatus: sessaoInfo.status, sessaoCode: sessaoInfo.code || null,
+          position: posicaoValida ? posicao : null, numero: validacao.number, valorOriginal: milharRaw,
+          corrigidoComZero: !!validacao.corrigido,
+          valido: validacao.valid && !!dataNormalizada,
+          erro: !dataNormalizada ? 'data inválida (esperado DD/MM/AAAA)' : validacao.error
         });
       }
     });
@@ -255,6 +310,67 @@ app.post('/api/import/excel/preview', upload.single('arquivo'), async (req, res)
       registrosInvalidos: invalidos, sessoesNaoMapeadas, linhas: linhasTotais });
   } catch (e) {
     res.status(500).json({ erro: 'Falha ao processar o Excel.', detalhe: e.message });
+  }
+});
+
+// ---------------------------------------------------------------------
+// FASE 2 — IMPORTAÇÃO EXCEL: confirmação (grava no banco)
+// Usa as mesmas regras da colagem: nada é gravado sem confirmação explícita.
+// ---------------------------------------------------------------------
+app.post('/api/import/excel/confirm', async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const { importJobId, linhas, mapeamentosSessao = {}, sobrescreverDuplicados = false } = req.body || {};
+    if (!importJobId || !Array.isArray(linhas) || !linhas.length) {
+      return res.status(400).json({ erro: 'Envie importJobId e as linhas da pré-visualização.' });
+    }
+
+    // Revalida no servidor (a pré-visualização é sugestão, não verdade):
+    // cada linha precisa de data válida, sessão mapeável e milhar de 4 dígitos.
+    const linhasValidas = [];
+    for (const l of linhas) {
+      const validacao = validarMilhar(String(l.numero ?? ''));
+      const data = normalizarData(l.data);
+      if (!validacao.valid || !data) continue;
+      linhasValidas.push({
+        ...l,
+        data,
+        numero: validacao.number,
+        position: Number.isInteger(l.position) && l.position >= 1 && l.position <= 10 ? l.position : null,
+        valido: true,
+        sessaoStatus: l.sessaoStatus || 'UNMAPPED'
+      });
+    }
+
+    // Sem posição explícita (planilha sem coluna de prêmio): numera pela ordem
+    // de aparição dentro de cada (data, sessão), uma vez.
+    const contador = new Map();
+    linhasValidas.forEach(l => {
+      if (l.position != null) return;
+      const chave = `${l.data}|${l.sessaoCode || l.sessaoRaw}`;
+      const prox = (contador.get(chave) || 0) + 1;
+      contador.set(chave, prox);
+      l.position = prox <= 10 ? prox : null;
+    });
+
+    const utilizaveis = linhasValidas.filter(l => l.position != null);
+    if (!utilizaveis.length) {
+      return res.status(400).json({ erro: 'Nenhuma linha válida para gravar (data, sessão ou milhar inválidos).' });
+    }
+
+    await client.query('BEGIN');
+    const r = await confirmarImportacao(client, {
+      importJobId, linhas: utilizaveis, mapeamentosSessao, sobrescreverDuplicados, kind: 'EXCEL_IMPORT'
+    });
+    await client.query('COMMIT');
+
+    await registrarAuditoria('IMPORT', { importJobId, ...r, kind: 'EXCEL_IMPORT' });
+    res.json({ ok: true, ...r, ignoradasPorValidacao: linhas.length - utilizaveis.length });
+  } catch (e) {
+    await client.query('ROLLBACK');
+    res.status(500).json({ erro: 'Falha ao confirmar importação do Excel.', detalhe: e.message });
+  } finally {
+    client.release();
   }
 });
 
@@ -306,18 +422,15 @@ app.get('/api/analysis/summary', async (req, res) => {
       GROUP BY sc.code ORDER BY sc.code
     `);
 
-    // Frequência real por milhar (universo 0000-9999) — só faz sentido mostrar
-    // um recorte (top mais/menos frequentes) já que são 10.000 possibilidades.
-    const frequencia = await pool.query(`
-      SELECT number, COUNT(*) AS freq
-      FROM draw_results
-      GROUP BY number
-      ORDER BY freq DESC, number ASC
-      LIMIT 10
-    `);
-
     const totalResultados = parseInt(totais.rows[0].total_resultados, 10);
     const MINIMO_PARA_ANALISE = 50; // limiar simples e conservador — nada de fingir robustez estatística com poucos dados
+
+    // Análise completa (frequência, atrasos, dígitos, χ², centenas, repetição)
+    let analise = null;
+    if (totalResultados >= MINIMO_PARA_ANALISE) {
+      const serie = await carregarSerie(pool);
+      analise = resumoAnalise(serie, { janelaFrequencia: 500, limiteTop: 10 });
+    }
 
     res.json({
       totalSorteios: parseInt(totais.rows[0].total_sorteios, 10),
@@ -327,13 +440,205 @@ app.get('/api/analysis/summary', async (req, res) => {
       porSessao: porSessao.rows,
       dadosSuficientesParaAnalise: totalResultados >= MINIMO_PARA_ANALISE,
       minimoRecomendado: MINIMO_PARA_ANALISE,
-      top10MaisFrequentes: totalResultados >= MINIMO_PARA_ANALISE ? frequencia.rows : [],
+      top10MaisFrequentes: analise ? analise.topMaisFrequentes.map(f => ({ number: f.numero, freq: f.freq })) : [],
+      analise,
       aviso: totalResultados < MINIMO_PARA_ANALISE
         ? `Dados insuficientes para análise de frequência confiável (há ${totalResultados} resultado(s) gravado(s); recomendo pelo menos ${MINIMO_PARA_ANALISE}).`
         : null
     });
   } catch (e) {
     res.status(500).json({ erro: 'Falha ao calcular o resumo.', detalhe: e.message });
+  }
+});
+
+// ---------------------------------------------------------------------
+// BACKTEST WALK-FORWARD (Fase 4) — mede cada motor contra o baseline
+// aleatório, sem vazamento de futuro. Parâmetros explícitos; o relatório
+// é o mesmo que a aba Laboratório mostra.
+// ---------------------------------------------------------------------
+app.post('/api/analysis/backtest', async (req, res) => {
+  try {
+    const {
+      topK = 10, janela = 500, passo = 1, ultimos = null,
+      sessao = null, persistir = false
+    } = req.body || {};
+
+    const serie = await carregarSerie(pool, { sessao });
+    const relatorio = rodarBacktestComCache(serie, { topK, janela, passo, ultimos });
+    if (relatorio.erro) return res.status(400).json(relatorio);
+
+    // Registro do experimento (auditoria): uma linha por motor, como o
+    // schema prevê (backtest_runs.model_id). Só quando pedido.
+    if (persistir) {
+      for (const m of relatorio.motores) {
+        const modelo = await pool.query(
+          `INSERT INTO models (name, version, parameters_json)
+           VALUES ($1, 'v1', $2)
+           ON CONFLICT (name, version) DO UPDATE SET parameters_json = EXCLUDED.parameters_json
+           RETURNING id`,
+          [m.id, JSON.stringify({ nome: m.nome, desc: m.desc })]
+        );
+        await pool.query(
+          `INSERT INTO backtest_runs (model_id, started_at, finished_at, params_json, results_json)
+           VALUES ($1, now(), now(), $2, $3)`,
+          [modelo.rows[0].id,
+           JSON.stringify({ ...relatorio.config, sessao: sessao || 'TODAS', periodo: relatorio.periodo }),
+           JSON.stringify({
+             nAvaliacoes: relatorio.nAvaliacoes,
+             acertos1o: m.acertos1o, taxa1o: m.taxa1o,
+             acertosAlgum: m.acertosAlgum, taxaAlgum: m.taxaAlgum,
+             icAlgum: m.icAlgum, lift: m.comparacaoAoAleatorio.lift,
+             pValor: m.comparacaoAoAleatorio.pValor,
+             veredito: m.comparacaoAoAleatorio.veredito,
+             esperadoTeorico: relatorio.esperadoTeorico
+           })]
+        );
+      }
+      await registrarAuditoria('BACKTEST', {
+        topK, janela, passo, ultimos, sessao: sessao || 'TODAS',
+        nAvaliacoes: relatorio.nAvaliacoes, periodo: relatorio.periodo
+      });
+    }
+
+    res.json(relatorio);
+  } catch (e) {
+    res.status(500).json({ erro: 'Falha ao executar o backtest.', detalhe: e.message });
+  }
+});
+
+// Lista oficial de motores (fonte única para a UI)
+app.get('/api/analysis/motores', (req, res) => {
+  res.json(MOTORES.map(m => ({ id: m.id, nome: m.nome, desc: m.desc })));
+});
+
+// ---------------------------------------------------------------------
+// PREVISÕES CONGELADAS (Fase 4) — gera para o próximo sorteio oficial,
+// avalia as anteriores contra os resultados que já chegaram.
+// ---------------------------------------------------------------------
+app.get('/api/predictions', async (req, res) => {
+  try {
+    const resposta = await montarResposta(pool, { topK: 10, janela: 500 });
+    res.json(resposta);
+  } catch (e) {
+    res.status(500).json({ erro: 'Falha ao montar as previsões.', detalhe: e.message });
+  }
+});
+
+// ---------------------------------------------------------------------
+// ATUALIZAÇÃO AUTOMÁTICA — coleta as páginas mais recentes da fonte
+// oficial em segundo plano (com throttle) e reavalia as previsões.
+// Responde na hora; o trabalho acontece depois.
+// ---------------------------------------------------------------------
+let autoSyncEmAndamento = false;
+let ultimaAutoSyncMs = 0;
+const AUTO_SYNC_INTERVALO_MS = 30 * 60 * 1000; // no máximo 1x por 30 min
+
+app.post('/api/sync/auto', async (req, res) => {
+  const agora = Date.now();
+  if (autoSyncEmAndamento) return res.json({ iniciado: false, motivo: 'já_em_andamento' });
+  if (agora - ultimaAutoSyncMs < AUTO_SYNC_INTERVALO_MS) {
+    return res.json({ iniciado: false, motivo: 'throttle', proximaEmMs: AUTO_SYNC_INTERVALO_MS - (agora - ultimaAutoSyncMs) });
+  }
+  autoSyncEmAndamento = true;
+  ultimaAutoSyncMs = agora;
+  res.json({ iniciado: true });
+
+  (async () => {
+    try {
+      const { sincronizarOficial } = require('./lib/syncOficial');
+      // 3 páginas cobrem ~22 dias — o suficiente para recuperar atrasos
+      // comuns sem transformar cada visita num backfill completo.
+      const stats = await sincronizarOficial(pool, { paginaInicio: 1, paginaFim: 3 });
+      const avaliadas = await avaliarPrevisoes(pool);
+      await registrarAuditoria('SYNC_AUTO', {
+        runId: stats.runId, paginas: stats.paginas,
+        drawsInseridos: stats.drawsInseridos,
+        resultadosInseridos: stats.resultadosInseridos,
+        previsoesAvaliadas: avaliadas
+      });
+    } catch (e) {
+      await registrarAuditoria('SYNC_AUTO', { erro: e.message }).catch(() => {});
+    } finally {
+      autoSyncEmAndamento = false;
+    }
+  })();
+});
+
+// ---------------------------------------------------------------------
+// FONTE OFICIAL — sincronização (Fase 0)
+// ---------------------------------------------------------------------
+app.post('/api/sync/official', async (req, res) => {
+  try {
+    const { paginaInicio = 1, paginaFim = 1 } = req.body || {};
+    const { sincronizarOficial } = require('./lib/syncOficial');
+    const stats = await sincronizarOficial(pool, { paginaInicio, paginaFim });
+    res.json({ ok: true, ...stats });
+  } catch (e) {
+    res.status(500).json({ erro: 'Falha na sincronização com a fonte oficial.', detalhe: e.message });
+  }
+});
+
+// Últimos sorteios da fonte oficial (atalho para o dashboard)
+app.get('/api/sync/last', async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, pagina_inicio, pagina_fim, pages_fetched, draws_inseridos,
+              resultados_inseridos, resultados_corrigidos, status, started_at, finished_at
+       FROM sync_runs ORDER BY id DESC LIMIT 1`
+    );
+    res.json(rows[0] || null);
+  } catch (e) {
+    res.status(500).json({ erro: 'Falha ao ler o último sync.', detalhe: e.message });
+  }
+});
+
+// ---------------------------------------------------------------------
+// AUDITORIA — eventos (imports, correções da fonte, decisões de sessão)
+// ---------------------------------------------------------------------
+app.get('/api/audit', async (req, res) => {
+  const limit = Math.min(parseInt(req.query.limit, 10) || 50, 200);
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, event_type, payload_json, created_at
+       FROM audit_events ORDER BY id DESC LIMIT $1`, [limit]
+    );
+    res.json(rows);
+  } catch (e) {
+    res.status(500).json({ erro: 'Falha ao ler a auditoria.', detalhe: e.message });
+  }
+});
+
+// ---------------------------------------------------------------------
+// BACKUP — exportação completa da base (JSON)
+// ---------------------------------------------------------------------
+app.get('/api/backup', async (req, res) => {
+  try {
+    const sessoes = await pool.query('SELECT * FROM sessions_config ORDER BY sort_order');
+    const draws = await pool.query(
+      `SELECT d.id, d.draw_date, sc.code AS sessao, d.source, d.temporal_source,
+              d.is_time_official, d.event_datetime, d.imported_at,
+              json_agg(json_build_object('position', dr.position, 'number', dr.number)
+                       ORDER BY dr.position) AS resultados
+       FROM draws d
+       JOIN sessions_config sc ON sc.id = d.session_id
+       JOIN draw_results dr ON dr.draw_id = d.id
+       GROUP BY d.id, sc.code
+       ORDER BY d.event_datetime`
+    );
+    const jobs = await pool.query(
+      `SELECT id, kind, status, records_found, records_valid, records_invalid,
+              duplicates_found, created_at, confirmed_at FROM import_jobs ORDER BY id`
+    );
+    res.json({
+      formato: 'LOTOCE-BACKUP-1',
+      geradoEm: new Date().toISOString(),
+      totalSorteios: draws.rows.length,
+      sessoes: sessoes.rows,
+      sorteios: draws.rows,
+      importacoes: jobs.rows
+    });
+  } catch (e) {
+    res.status(500).json({ erro: 'Falha ao gerar o backup.', detalhe: e.message });
   }
 });
 

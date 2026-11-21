@@ -11,7 +11,9 @@
 // sessões não mapeadas são sinalizados, nunca convertidos por conta própria.
 // =====================================================================
 
-const SESSOES_OFICIAIS = ['MANHA', 'TARDE', 'NOITE'];
+// Quatro extrações oficiais da LOTECE (fonte: https://lotece.com.br/resultados)
+// Manhã 11h | Tarde 14h | Tarde II 15h45 | Noite 19h
+const SESSOES_OFICIAIS = ['MANHA', 'TARDE', 'TARDE_II', 'NOITE'];
 
 function normalizarTexto(s) {
   return (s || '')
@@ -37,8 +39,9 @@ function validarMilhar(valorBruto) {
 // Classifica a sessão contra a lista oficial (não converte silenciosamente — seção 7)
 function classificarSessao(sessaoRaw, sessoesOficiais = SESSOES_OFICIAIS, aliasesConhecidos = {}) {
   if (!sessaoRaw) return { status: 'MISSING' };
-  const norm = normalizarTexto(sessaoRaw);
-  if (sessoesOficiais.includes(norm)) return { status: 'MAPPED', code: norm };
+  const norm = normalizarTexto(sessaoRaw);          // ex: 'TARDE II'
+  const normCode = norm.replace(/\s+/g, '_');       // ex: 'TARDE_II' (código oficial)
+  if (sessoesOficiais.includes(normCode)) return { status: 'MAPPED', code: normCode };
   if (aliasesConhecidos[norm]) return { status: 'MAPPED', code: aliasesConhecidos[norm], viaAlias: true };
   return { status: 'UNMAPPED', rawValue: sessaoRaw, normalized: norm };
 }
@@ -46,26 +49,58 @@ function classificarSessao(sessaoRaw, sessoesOficiais = SESSOES_OFICIAIS, aliase
 function parseTextoColado(texto) {
   const linhas = (texto || '').split(/\r?\n/).map(l => l.trim());
   const regexPremio = /^(\d{1,2})[°º]?\s*PR[EÊ]MIO$/i;
-  const regexDia = /^Dia\s+(\d{2}\/\d{2}\/\d{4})$/i;
-  const regexExtracao = /^Extra[cç][aã]o\s+(.+)$/i;
+  const regexPremioInline = /^(\d{1,2})[°º]?\s*PR[EÊ]MIO\s*[:\-]?\s*(\d{1,4})$/i;
+  const regexDia = /^(?:Dia\s+)?(\d{2}\/\d{2}\/\d{4})$/i;
+  const regexExtracao = /^(?:Extra[cç][aã]o\s+)?(.+)$/i;
+  // Cabeçalho de sessão solto (formato da V6.3: linha "MANHÃ" / "TARDE II" sozinha)
+  const regexSessaoSolta = /^(MANH[ÃA]|TARDE\s*II|TARDE|NOITE)$/i;
 
   const blocos = [];
   let atual = null;
   let posicaoPendente = null;
+  let ultimaDataVista = null;
+
+  const novoBloco = (sessaoRaw) => {
+    // No formato da V6.3 a data vem ANTES do cabeçalho de sessão; herda a data
+    // do bloco anterior para não perder a associação data -> extração.
+    const dataHereda = (atual && !atual.itens.length && atual.data) ? atual.data
+      : (ultimaDataVista || null);
+    if (atual) blocos.push(atual);
+    atual = { sessaoRaw: sessaoRaw || null, data: dataHereda, itens: [] };
+    posicaoPendente = null;
+  };
 
   for (const raw of linhas) {
     if (!raw) continue;
     let m;
 
-    if ((m = regexExtracao.exec(raw))) {
-      if (atual) blocos.push(atual);
-      atual = { sessaoRaw: m[1].trim(), data: null, itens: [] };
-      posicaoPendente = null;
+    if ((m = regexSessaoSolta.exec(raw))) {
+      novoBloco(m[0]);
+      continue;
+    }
+    if ((m = regexExtracao.exec(raw)) && /^extra[cç][aã]o/i.test(raw)) {
+      novoBloco(m[1].trim());
       continue;
     }
     if ((m = regexDia.exec(raw))) {
+      // Data nova só pode ir para um bloco ainda sem itens; se o bloco atual já
+      // tem resultados (fim de um dia), fecha ele e abre outro.
+      if (atual && atual.itens.length > 0) {
+        blocos.push(atual);
+        atual = null;
+      }
       if (!atual) atual = { sessaoRaw: null, data: null, itens: [] };
       atual.data = m[1];
+      ultimaDataVista = m[1];
+      posicaoPendente = null;
+      continue;
+    }
+    if ((m = regexPremioInline.exec(raw))) {
+      const pos = parseInt(m[1], 10);
+      const validacao = validarMilhar(m[2]);
+      if (!atual) atual = { sessaoRaw: null, data: null, itens: [] };
+      atual.itens.push({ position: pos, rawValue: m[2], ...validacao });
+      posicaoPendente = null;
       continue;
     }
     if ((m = regexPremio.exec(raw))) {
@@ -79,7 +114,8 @@ function parseTextoColado(texto) {
     }
   }
   if (atual) blocos.push(atual);
-  return blocos;
+  // Só blocos com itens importam: um bloco só com data/sessão não gera resultado.
+  return blocos.filter(b => b.itens.length > 0);
 }
 
 // Monta a pré-visualização completa a partir dos blocos interpretados,

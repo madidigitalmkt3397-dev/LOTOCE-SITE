@@ -22,6 +22,10 @@
         ::-webkit-scrollbar { width: 6px; height: 6px; }
         ::-webkit-scrollbar-track { background: #090d16; }
         ::-webkit-scrollbar-thumb { background: #1f2937; border-radius: 3px; }
+        .tab-btn { color: #cbd5e1; }
+        .tab-btn:hover { background: #1f2937; }
+        .tab-btn.active { background: #06b6d4; color: #000; }
+        .numero-chip { font-family: 'JetBrains Mono', monospace; }
     </style>
 </head>
 <body class="bg-dark-900 text-slate-100 min-h-screen flex flex-col selection:bg-cyan-500 selection:text-black">
@@ -32,15 +36,18 @@
                 <div class="h-10 w-10 rounded-lg bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center font-bold text-black text-xl shadow-lg shadow-cyan-500/20">Q</div>
                 <div>
                     <h1 class="font-bold tracking-wider text-sm sm:text-base">LOTOCE QUANT INTELLIGENCE ENGINE</h1>
-                    <p class="text-xs text-slate-400">Fases 1-3: banco, importação e histórico reais</p>
+                    <p class="text-xs text-slate-400">Fase 4: dados oficiais · análise real · previsões congeladas · backtest walk-forward</p>
                 </div>
             </div>
             <div class="flex items-center gap-2 sm:gap-3 flex-wrap">
                 <button onclick="switchTab('dashboard')" id="btn-dashboard" class="tab-btn px-3 py-1.5 text-xs font-medium rounded-md transition">Dashboard</button>
+                <button onclick="switchTab('previsoes')" id="btn-previsoes" class="tab-btn px-3 py-1.5 text-xs font-medium rounded-md transition">Previsões</button>
+                <button onclick="switchTab('lab')" id="btn-lab" class="tab-btn px-3 py-1.5 text-xs font-medium rounded-md transition">Laboratório</button>
+                <button onclick="switchTab('sync')" id="btn-sync" class="tab-btn px-3 py-1.5 text-xs font-medium rounded-md transition">Sincronizar</button>
                 <button onclick="switchTab('importar')" id="btn-importar" class="tab-btn px-3 py-1.5 text-xs font-medium rounded-md transition">Importar</button>
                 <button onclick="switchTab('historico')" id="btn-historico" class="tab-btn px-3 py-1.5 text-xs font-medium rounded-md transition">Histórico</button>
-                <button onclick="switchTab('agents')" id="btn-agents" class="tab-btn px-3 py-1.5 text-xs font-medium rounded-md transition">Roadmap / Agentes</button>
-                <button onclick="switchTab('lab')" id="btn-lab" class="tab-btn px-3 py-1.5 text-xs font-medium rounded-md transition">Laboratório & Backtest</button>
+                <button onclick="switchTab('auditoria')" id="btn-auditoria" class="tab-btn px-3 py-1.5 text-xs font-medium rounded-md transition">Auditoria &amp; Backup</button>
+                <button onclick="switchTab('agents')" id="btn-agents" class="tab-btn px-3 py-1.5 text-xs font-medium rounded-md transition">Roadmap</button>
             </div>
         </div>
     </header>
@@ -58,14 +65,182 @@
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl">
                     <h2 class="font-bold text-sm mb-1">Sorteios por sessão</h2>
-                    <p class="text-xs text-slate-400 mb-3">Contagem real de sorteios gravados, por MANHÃ/TARDE/NOITE.</p>
+                    <p class="text-xs text-slate-400 mb-3">Contagem real de sorteios gravados, por MANHÃ/TARDE/TARDE II/NOITE.</p>
                     <div class="h-56"><canvas id="chartSessoes"></canvas></div>
                 </div>
                 <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl">
+                    <h2 class="font-bold text-sm mb-1">Dígitos por casa decimal</h2>
+                    <p class="text-xs text-slate-400 mb-3">Frequência observada (0–9) em cada posição do milhar. Sob aleatoriedade, todas as barras ficam parecidas.</p>
+                    <div class="h-56"><canvas id="chartDigitos"></canvas></div>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl">
                     <h2 class="font-bold text-sm mb-1">Milhares mais frequentes</h2>
-                    <p class="text-xs text-slate-400 mb-3">Contagem real no histórico gravado — não é indicação de chance futura.</p>
+                    <p class="text-xs text-slate-400 mb-3">Contagem real no histórico gravado — <b>não é indicação de chance futura</b>.</p>
                     <table class="w-full text-xs mono"><tbody id="tabela-frequencia"></tbody></table>
                 </div>
+                <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl">
+                    <h2 class="font-bold text-sm mb-1">Maior atraso atual (já sorteados)</h2>
+                    <p class="text-xs text-slate-400 mb-3">Há quantos sorteios cada milhar não sai. Atraso não aumenta chance — é o vies que o backtest mede.</p>
+                    <table class="w-full text-xs mono"><tbody id="tabela-atrasos"></tbody></table>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl">
+                    <h2 class="font-bold text-sm mb-1">Soma dos algarismos do 1º prêmio</h2>
+                    <p class="text-xs text-slate-400 mb-3">Distribuição observada (0–36). O formato de sino é o esperado quando os dígitos são aleatórios.</p>
+                    <div class="h-56"><canvas id="chartSoma"></canvas></div>
+                </div>
+                <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl">
+                    <h2 class="font-bold text-sm mb-1">Centenas mais frequentes</h2>
+                    <p class="text-xs text-slate-400 mb-3">3 últimas casas dos milhares — <b>derivado</b> dos resultados gravados (janela recente).</p>
+                    <table class="w-full text-xs mono"><tbody id="tabela-centenas"></tbody></table>
+                </div>
+            </div>
+        </section>
+
+        <!-- ======================= PREVISÕES (congeladas + avaliadas) ======================= -->
+        <section id="tab-previsoes" class="space-y-6 hidden">
+            <div id="previsao-aviso" class="hidden bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs p-3 rounded-lg"></div>
+
+            <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl flex flex-wrap items-center justify-between gap-4">
+                <div>
+                    <p class="text-xs text-slate-400 uppercase tracking-wider">Próximo sorteio oficial</p>
+                    <p id="alvo-desc" class="text-lg font-bold text-cyan-400 mt-1 mono">Calculando…</p>
+                    <p id="alvo-dados" class="text-xs text-slate-400 mt-1"></p>
+                </div>
+                <div class="text-right">
+                    <p class="text-xs text-slate-400 uppercase tracking-wider">Faltam</p>
+                    <p id="alvo-contagem" class="text-2xl font-bold text-amber-400 mono">—</p>
+                </div>
+            </div>
+
+            <div class="bg-dark-800 border border-cyan-700/40 p-4 rounded-xl text-xs text-slate-300 space-y-1">
+                <p><b class="text-cyan-400">Como ler esta aba:</b> cada cartão é uma previsão <b>congelada antes do sorteio</b> (registrada em <code class="mono text-cyan-400">prediction_runs</code> com hash dos dados). A taxa em cinza é o <b>resultado do backtest walk-forward</b> contra o baseline aleatório — é o histórico real desse motor, não uma promessa.</p>
+                <p class="text-amber-300">⚠️ Sorteios são eventos aleatórios. Nenhum método aqui garante ganhos; o que é garantido é que nada é inventado e nada olha o futuro.</p>
+            </div>
+
+            <div id="previsao-modelos" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                <div class="bg-dark-800 border border-slate-800 p-4 rounded-xl"><p class="text-xs text-slate-400">Carregando previsões…</p></div>
+            </div>
+
+            <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl space-y-3">
+                <div class="flex justify-between items-center">
+                    <h2 class="font-bold text-sm">Histórico de previsões avaliadas</h2>
+                    <span id="historico-stats" class="text-xs text-slate-400 mono"></span>
+                </div>
+                <p class="text-xs text-slate-400">✓ = pelo menos 1 dos 10 prêmios saiu entre os 10 milhares previstos. <b class="text-cyan-400">1º</b> = o 1º prêmio foi previsto.</p>
+                <div class="overflow-x-auto"><table class="w-full text-xs mono"><thead>
+                    <tr class="text-slate-400 border-b border-slate-800">
+                        <th class="p-2 text-left">Sorteio</th>
+                        <th class="p-2 text-center">Frequência</th>
+                        <th class="p-2 text-center">Atraso</th>
+                        <th class="p-2 text-center">Markov</th>
+                        <th class="p-2 text-center">Combinado</th>
+                        <th class="p-2 text-center">Aleatório</th>
+                        <th class="p-2 text-left">Resultado oficial</th>
+                    </tr>
+                </thead><tbody id="tabela-historico-previsoes"></tbody></table></div>
+            </div>
+        </section>
+
+        <!-- ======================= LABORATÓRIO / BACKTEST (real) ======================= -->
+        <section id="tab-lab" class="space-y-6 hidden">
+            <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl space-y-4">
+                <div>
+                    <h2 class="font-bold text-sm">🔬 Backtest walk-forward</h2>
+                    <p class="text-xs text-slate-400 mt-1">
+                        Percorre a série na ordem cronológica. Em cada sorteio, cada motor prevê o <b>top-K</b>
+                        usando <b>apenas</b> os sorteios anteriores — depois compara com o resultado real e com um
+                        baseline aleatório medido da mesma forma. Sem vazamento de futuro (teste automatizado).
+                    </p>
+                </div>
+                <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                    <label class="text-xs text-slate-400">Top-K (milhares)
+                        <input id="lab-topk" type="number" min="1" max="100" value="10" class="mt-1 w-full bg-dark-900 border border-slate-700 rounded p-2 text-xs mono text-slate-200"></label>
+                    <label class="text-xs text-slate-400">Janela (sorteios)
+                        <input id="lab-janela" type="number" min="50" max="5000" value="500" class="mt-1 w-full bg-dark-900 border border-slate-700 rounded p-2 text-xs mono text-slate-200"></label>
+                    <label class="text-xs text-slate-400">Passo
+                        <input id="lab-passo" type="number" min="1" max="100" value="1" class="mt-1 w-full bg-dark-900 border border-slate-700 rounded p-2 text-xs mono text-slate-200"></label>
+                    <label class="text-xs text-slate-400">Avaliar últimos N
+                        <input id="lab-ultimos" type="number" min="10" max="100000" placeholder="todos" class="mt-1 w-full bg-dark-900 border border-slate-700 rounded p-2 text-xs mono text-slate-200"></label>
+                    <label class="text-xs text-slate-400">Sessão
+                        <select id="lab-sessao" class="mt-1 w-full bg-dark-900 border border-slate-700 rounded p-2 text-xs text-slate-200">
+                            <option value="">Todas</option><option value="MANHA">Manhã</option><option value="TARDE">Tarde</option>
+                            <option value="TARDE_II">Tarde II</option><option value="NOITE">Noite</option>
+                        </select></label>
+                    <label class="text-xs text-slate-400 flex items-end pb-1">
+                        <input id="lab-persistir" type="checkbox" checked class="mr-2"> Salvar na auditoria</label>
+                </div>
+                <div class="flex items-center gap-3">
+                    <button onclick="rodarBacktestUI()" id="lab-botao" class="px-4 py-2 bg-cyan-500 hover:bg-cyan-400 text-black font-semibold text-xs rounded-lg">▶ Rodar backtest</button>
+                    <span id="lab-status" class="text-xs text-slate-400 mono"></span>
+                </div>
+            </div>
+
+            <div id="lab-veredito" class="hidden"></div>
+
+            <div id="lab-resultado" class="hidden space-y-6">
+                <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl">
+                    <h2 class="font-bold text-sm mb-1">Resultado por motor</h2>
+                    <p id="lab-periodo" class="text-xs text-slate-400 mb-3"></p>
+                    <div class="overflow-x-auto"><table class="w-full text-xs mono"><thead>
+                        <tr class="text-slate-400 border-b border-slate-800">
+                            <th class="p-2 text-left">Motor</th>
+                            <th class="p-2 text-right">Aval.</th>
+                            <th class="p-2 text-right">Acertos ≥1 prêmio</th>
+                            <th class="p-2 text-right">Taxa (IC 95%)</th>
+                            <th class="p-2 text-right">Lift vs aleatório</th>
+                            <th class="p-2 text-right">p-valor</th>
+                            <th class="p-2 text-left">Veredito</th>
+                        </tr>
+                    </thead><tbody id="tabela-backtest"></tbody></table></div>
+                </div>
+                <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl">
+                    <h2 class="font-bold text-sm mb-1">Taxa de acerto ≥1 prêmio por motor</h2>
+                    <p class="text-xs text-slate-400 mb-3">Linha tracejada = esperado teórico do sorteio uniforme (top-K de 10.000).</p>
+                    <div class="h-64"><canvas id="chartBacktest"></canvas></div>
+                </div>
+            </div>
+
+            <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl text-xs text-slate-400 space-y-2">
+                <h3 class="font-bold text-sm text-slate-200">O que este laboratório garante — e o que não garante</h3>
+                <ul class="list-disc pl-4 space-y-1">
+                    <li><b>Garante:</b> nenhuma previsão usa dados futuros; todo número mostrado veio de coleta oficial ou importação auditada; cada motor é medido contra aleatório puro com o mesmo número de sorteios.</li>
+                    <li><b>Não garante:</b> ganhos. Se os sorteios são aleatórios (e o χ² do dashboard sugere que são), a conclusão correta é que <b>nenhum motor supera o baseline</b> — e é isso que a tabela acima mostrará, com p-valor e intervalo de confiança.</li>
+                    <li>Acertos raros (top-K com ~10 mil possibilidades) exigem milhares de avaliações para separar sorte de skill; por isso o intervalo de 95% vem junto de cada taxa.</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- ======================= SINCRONIZAR (fonte oficial) ======================= -->
+        <section id="tab-sync" class="space-y-6 hidden">
+            <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl space-y-3">
+                <h2 class="font-bold text-sm">🌐 Sincronizar com a fonte oficial</h2>
+                <p class="text-xs text-slate-400">
+                    Coleta os resultados publicados em <code class="mono text-cyan-400">lotece.com.br/resultados</code>.
+                    Gravação é idempotente (rodar de novo não duplica) e toda correção vira evento de auditoria —
+                    nenhum número é alterado em silêncio. <b>A atualização automática já roda em segundo plano ao abrir o site</b> (3 páginas, no máximo 1x a cada 30 min).
+                </p>
+                <div id="sync-status" class="text-xs text-slate-400 mono">Carregando status…</div>
+                <div class="flex flex-wrap gap-2">
+                    <button onclick="sincronizar(1,1)" class="px-4 py-2 bg-cyan-500 hover:bg-cyan-400 text-black font-semibold text-xs rounded-lg">Sincronizar página 1 (mais recente)</button>
+                    <button onclick="sincronizar(1,7)" class="px-4 py-2 bg-dark-700 hover:bg-dark-600 text-xs rounded-lg">Últimos ~7 dias</button>
+                    <button onclick="sincronizar(1,252)" class="px-4 py-2 bg-dark-700 hover:bg-dark-600 text-xs rounded-lg">Histórico completo (252 páginas)</button>
+                </div>
+                <pre id="sync-log" class="bg-dark-900 border border-slate-800 rounded-lg p-3 text-xs mono text-slate-300 overflow-x-auto max-h-72 hidden"></pre>
+            </div>
+            <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl">
+                <h2 class="font-bold text-sm mb-2">Sobre os dados desta fonte</h2>
+                <ul class="text-xs text-slate-400 space-y-1 list-disc pl-4">
+                    <li>Histórico público: 05/01/2018 até hoje (~30 blocos por página).</li>
+                    <li>A 4ª extração (Tarde II) existe a partir de 22/04/2024 e o site alterna entre as grafias <b>"Tarde II"</b> e <b>"Tarde 2"</b> — o coletor trata ambas como a mesma sessão.</li>
+                    <li>A fonte já publicou datas com erro (ex.: <b>30/09/0206</b>). Blocos com data fora do intervalo conhecido são <b>rejeitados e reportados</b>, nunca "consertados" por chute.</li>
+                    <li>Sem sorteios aos domingos.</li>
+                </ul>
             </div>
         </section>
 
@@ -107,26 +282,32 @@ Dia 13/07/2026
             </div>
         </section>
 
-        <!-- ======================= ROADMAP / AGENTES (honesto: não é live) ======================= -->
-        <section id="tab-agents" class="space-y-6 hidden">
-            <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl">
-                <h2 class="font-bold text-base mb-1">Roadmap de agentes especializados</h2>
-                <p class="text-xs text-slate-400">⚠️ Esta aba é descritiva — nenhum destes motores está implementado ainda. Eles fazem parte das Fases 9+ do projeto (Markov, Bayes, ML, etc.) e só vão aparecer aqui quando estiverem rodando com dados reais.</p>
+        <!-- ======================= AUDITORIA & BACKUP ======================= -->
+        <section id="tab-auditoria" class="space-y-6 hidden">
+            <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl space-y-3">
+                <div class="flex justify-between items-center">
+                    <h2 class="font-bold text-sm">🛡️ Eventos de auditoria</h2>
+                    <button onclick="carregarAuditoria()" class="px-3 py-1.5 bg-dark-700 hover:bg-dark-600 text-xs rounded-lg">Atualizar</button>
+                </div>
+                <p class="text-xs text-slate-400">Toda importação, sincronização, correção, backtest e previsão congelada fica registrada aqui.</p>
+                <div class="overflow-x-auto"><table class="w-full text-xs mono"><thead>
+                    <tr class="text-slate-400 border-b border-slate-800"><th class="p-2 text-left">ID</th><th class="p-2 text-left">Tipo</th><th class="p-2 text-left">Quando</th><th class="p-2 text-left">Detalhe</th></tr>
+                </thead><tbody id="tabela-auditoria"></tbody></table></div>
             </div>
-            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4" id="agents-grid"></div>
+            <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl space-y-3">
+                <h2 class="font-bold text-sm">💾 Backup</h2>
+                <p class="text-xs text-slate-400">Exporta sessões, sorteios, resultados, importações e sincronizações em JSON.</p>
+                <a href="/api/backup" download="lotoce-backup.json" class="inline-block px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-black font-semibold text-xs rounded-lg">Baixar backup (JSON)</a>
+            </div>
         </section>
 
-        <!-- ======================= LABORATÓRIO / BACKTEST (honesto: placeholder) ======================= -->
-        <section id="tab-lab" class="space-y-6 hidden">
-            <div class="bg-dark-800 border border-amber-700/40 p-6 rounded-xl text-center">
-                <p class="text-2xl mb-2">🚧</p>
-                <h2 class="font-bold text-sm mb-1">Ainda não implementado</h2>
-                <p class="text-xs text-slate-400 max-w-md mx-auto">
-                    Backtesting, walk-forward, motores de Markov/Bayes/Machine Learning e previsões congeladas
-                    dependem de um volume real de histórico e fazem parte das Fases 4-13 do projeto.
-                    Nada fictício é mostrado aqui — quando esses módulos existirem de verdade, aparecem nesta aba.
-                </p>
+        <!-- ======================= ROADMAP ======================= -->
+        <section id="tab-agents" class="space-y-6 hidden">
+            <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl">
+                <h2 class="font-bold text-base mb-1">Roadmap do projeto</h2>
+                <p class="text-xs text-slate-400">O que já está <b>rodando com dados reais</b> e o que continua planejado. Nada aparece aqui como "implementado" sem backtest contra resultado real.</p>
             </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4" id="agents-grid"></div>
         </section>
     </main>
 
@@ -134,78 +315,410 @@ Dia 13/07/2026
         LOTOCE QUANT INTELLIGENCE ENGINE — dados reais, sem previsão garantida. Sorteios são eventos aleatórios.
     </footer>
 
-<style>
-.tab-btn { color: #cbd5e1; }
-.tab-btn:hover { background: #1f2937; }
-.tab-btn.active { background: #06b6d4; color: #000; }
-</style>
+    <div id="toast" class="hidden fixed bottom-4 right-4 bg-dark-800 border border-cyan-700/60 text-xs text-cyan-300 px-4 py-3 rounded-lg shadow-xl z-50 mono"></div>
 
 <script>
-const ROADMAP_AGENTES = [
-  { nome: 'Probability Theorist', desc: 'Modela o baseline e distribuições esperadas sob aleatoriedade.' },
-  { nome: 'Statistical Scientist', desc: 'Inferência, testes de hipótese, bootstrap, controle de múltiplas comparações.' },
-  { nome: 'Stochastic Process Scientist', desc: 'Dependência temporal, memória, estacionariedade.' },
-  { nome: 'Markov Engine', desc: 'Transições de milhar/centena/dezena/dígito.' },
-  { nome: 'Time Series Engine', desc: 'Autocorrelação, sazonalidade, change points.' },
-  { nome: 'Information Theory Engine', desc: 'Entropia, informação mútua, concentração.' }
-];
+// =====================================================================
+// Estado geral
+// =====================================================================
+const TABS = ['dashboard', 'previsoes', 'lab', 'sync', 'importar', 'historico', 'auditoria', 'agents'];
+let abaAtual = 'dashboard';
+let chartSessoes = null, chartDigitos = null, chartSoma = null, chartBacktest = null;
+let alvoDt = null;
+let timerContagem = null;
+
+function showToast(msg, ms = 4000) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.remove('hidden');
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => t.classList.add('hidden'), ms);
+}
+
+function fmtPct(x, d = 2) { return x == null ? '—' : (x * 100).toFixed(d) + '%'; }
+function fmtData(iso) { return iso ? new Date(iso).toLocaleDateString('pt-BR') : '—'; }
 
 function switchTab(tabId) {
-  ['dashboard', 'importar', 'historico', 'agents', 'lab'].forEach(id => {
+  abaAtual = tabId;
+  TABS.forEach(id => {
     document.getElementById(`tab-${id}`).classList.add('hidden');
     document.getElementById(`btn-${id}`).classList.remove('active');
   });
   document.getElementById(`tab-${tabId}`).classList.remove('hidden');
   document.getElementById(`btn-${tabId}`).classList.add('active');
   if (tabId === 'dashboard') carregarDashboard();
+  if (tabId === 'previsoes') carregarPrevisoes();
+  if (tabId === 'lab') prepararLab();
   if (tabId === 'historico') carregarHistorico();
+  if (tabId === 'sync') carregarStatusSync();
+  if (tabId === 'auditoria') carregarAuditoria();
 }
 
-// ---------------------- DASHBOARD (dados reais) ----------------------
-let chartSessoes = null;
-
+// =====================================================================
+// DASHBOARD (dados reais)
+// =====================================================================
 async function carregarDashboard() {
-  const res = await fetch('/api/analysis/summary');
-  const data = await res.json();
-  if (data.erro) { document.getElementById('dashboard-stats').innerHTML = `<p class="text-rose-400 text-xs">${data.erro}</p>`; return; }
+  let data;
+  try {
+    const res = await fetch('/api/analysis/summary');
+    data = await res.json();
+  } catch (e) {
+    document.getElementById('dashboard-stats').innerHTML = `<p class="text-rose-400 text-xs">Falha ao carregar: ${e.message}</p>`;
+    return;
+  }
+  if (data.erro) {
+    document.getElementById('dashboard-stats').innerHTML = `<p class="text-rose-400 text-xs">${data.erro}</p>`;
+    return;
+  }
 
   const avisoEl = document.getElementById('dashboard-aviso');
-  if (data.aviso) { avisoEl.classList.remove('hidden'); avisoEl.textContent = '⚠️ ' + data.aviso; }
-  else avisoEl.classList.add('hidden');
+  const a = data.analise;
+  if (a) {
+    const chi = a.testeUniformidade;
+    const ok = chi.veredito === 'CONSISTENTE_COM_ALEATORIO';
+    const rep = a.repeticao;
+    avisoEl.className = 'p-3 rounded-lg text-xs border ' + (ok
+      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+      : 'bg-amber-500/10 border-amber-500/30 text-amber-300');
+    avisoEl.innerHTML =
+      `<b>Teste de aleatoriedade:</b> χ² = ${chi.chi2.toLocaleString('pt-BR')} (gl ${chi.gl}, média ${chi.media.toFixed(3)}) → p = ${chi.pValor.toFixed(3)} · ` +
+      (ok ? '<b>consistente com aleatório puro</b> (nenhuma anomalia detectada).' : '<b>uniformidade REJEITADA</b> — há desvio mensurável; veja o Laboratório para medir se ele ajuda a prever.') +
+      ` · Repetição entre sorteios consecutivos: ${rep.mediaPorPar.toFixed(4)} números/par (esperado teórico ${rep.esperadoTeorico.toFixed(4)}, ${(rep.razaoVsEsperado * 100).toFixed(1)}% do esperado).`;
+  } else if (data.aviso) {
+    avisoEl.className = 'p-3 rounded-lg text-xs border bg-amber-500/10 border-amber-500/30 text-amber-300';
+    avisoEl.textContent = '⚠️ ' + data.aviso;
+  } else {
+    avisoEl.classList.add('hidden');
+  }
 
   const cards = [
     ['Total de sorteios', data.totalSorteios],
-    ['Total de resultados', data.totalResultados],
-    ['Data mais antiga', data.dataMaisAntiga ? new Date(data.dataMaisAntiga).toLocaleDateString('pt-BR') : '—'],
-    ['Data mais recente', data.dataMaisRecente ? new Date(data.dataMaisRecente).toLocaleDateString('pt-BR') : '—']
+    ['Resultados analisados', data.totalResultados],
+    ['Milhares distintos', a ? `${a.milharesDistintos} / 10.000` : '—'],
+    ['Período gravado', (data.dataMaisAntiga && data.dataMaisRecente)
+      ? `${fmtData(data.dataMaisAntiga)} → ${fmtData(data.dataMaisRecente)}` : '—']
   ];
-  document.getElementById('dashboard-stats').innerHTML = cards.map(([l,v]) => `
+  document.getElementById('dashboard-stats').innerHTML = cards.map(([l, v]) => `
     <div class="bg-dark-800 border border-slate-800 p-4 rounded-xl">
       <p class="text-xs text-slate-400 uppercase tracking-wider">${l}</p>
       <p class="text-lg font-bold text-cyan-400 mt-1 mono">${v}</p>
     </div>`).join('');
 
-  const ctx = document.getElementById('chartSessoes').getContext('2d');
+  // --- gráfico de sessões
+  const ctx1 = document.getElementById('chartSessoes').getContext('2d');
   const labels = data.porSessao.map(s => s.code);
   const valores = data.porSessao.map(s => parseInt(s.total, 10));
   if (chartSessoes) chartSessoes.destroy();
-  chartSessoes = new Chart(ctx, {
+  chartSessoes = new Chart(ctx1, {
     type: 'bar',
     data: { labels, datasets: [{ label: 'Sorteios gravados', data: valores, backgroundColor: 'rgba(6,182,212,0.5)', borderColor: '#06b6d4', borderWidth: 1 }] },
-    options: { responsive:true, maintainAspectRatio:false,
-      plugins:{ legend:{ labels:{ color:'#94a3b8' } } },
-      scales:{ x:{ ticks:{ color:'#64748b' }, grid:{ color:'#1f2937' } }, y:{ ticks:{ color:'#64748b' }, grid:{ color:'#1f2937' }, beginAtZero:true } } }
+    options: { responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { labels: { color: '#94a3b8' } } },
+      scales: { x: { ticks: { color: '#64748b' }, grid: { color: '#1f2937' } }, y: { ticks: { color: '#64748b' }, grid: { color: '#1f2937' }, beginAtZero: true } } }
   });
 
+  // --- gráfico de dígitos por casa
+  if (a) {
+    const cores = ['#06b6d4', '#10b981', '#f59e0b', '#6366f1'];
+    const ctx2 = document.getElementById('chartDigitos').getContext('2d');
+    if (chartDigitos) chartDigitos.destroy();
+    chartDigitos = new Chart(ctx2, {
+      type: 'bar',
+      data: {
+        labels: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'],
+        datasets: a.digitos.porPosicao.map((pos, i) => ({
+          label: `Casa ${i + 1}`, data: pos,
+          backgroundColor: cores[i] + 'aa', borderColor: cores[i], borderWidth: 1
+        }))
+      },
+      options: { responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { labels: { color: '#94a3b8', boxWidth: 10 } } },
+        scales: { x: { ticks: { color: '#64748b' }, grid: { color: '#1f2937' } }, y: { ticks: { color: '#64748b' }, grid: { color: '#1f2937' } } } }
+    });
+
+    // --- gráfico da soma dos algarismos (1º prêmio)
+    const ctx3 = document.getElementById('chartSoma').getContext('2d');
+    if (chartSoma) chartSoma.destroy();
+    chartSoma = new Chart(ctx3, {
+      type: 'line',
+      data: {
+        labels: a.soma1oPremio.porSoma.map((_, i) => i),
+        datasets: [{ label: '1º prêmio', data: a.soma1oPremio.porSoma,
+          borderColor: '#f59e0b', backgroundColor: 'rgba(245,158,11,0.15)', fill: true, tension: 0.3, pointRadius: 0 }]
+      },
+      options: { responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: { x: { ticks: { color: '#64748b', maxTicksLimit: 13 }, grid: { color: '#1f2937' } }, y: { ticks: { color: '#64748b' }, grid: { color: '#1f2937' }, beginAtZero: true } } }
+    });
+
+    document.getElementById('tabela-centenas').innerHTML = a.centenas.map(c =>
+      `<tr class="border-b border-slate-800/60"><td class="p-2 text-cyan-400 font-bold">${c.centena}</td><td class="p-2 text-right text-slate-300">${c.freq}x</td></tr>`).join('')
+      || '<tr><td class="text-slate-500 p-2">Sem dados.</td></tr>';
+  }
+
   const tbody = document.getElementById('tabela-frequencia');
-  if (!data.top10MaisFrequentes.length) {
+  if (!a || !a.topMaisFrequentes.length) {
     tbody.innerHTML = `<tr><td class="text-slate-500 p-2">${data.aviso || 'Sem dados suficientes ainda.'}</td></tr>`;
   } else {
-    tbody.innerHTML = data.top10MaisFrequentes.map(f => `<tr class="border-b border-slate-800/60"><td class="p-2 text-cyan-400 font-bold">${f.number}</td><td class="p-2 text-right text-slate-300">${f.freq}x</td></tr>`).join('');
+    tbody.innerHTML = a.topMaisFrequentes.map(f =>
+      `<tr class="border-b border-slate-800/60"><td class="p-2 text-cyan-400 font-bold">${f.numero}</td><td class="p-2 text-right text-slate-300">${f.freq}x</td></tr>`).join('');
+  }
+
+  const tbodyA = document.getElementById('tabela-atrasos');
+  if (a && a.topAtrasados.length) {
+    tbodyA.innerHTML = a.topAtrasados.map(t =>
+      `<tr class="border-b border-slate-800/60"><td class="p-2 text-amber-400 font-bold">${t.numero}</td><td class="p-2 text-right text-slate-300">${t.desde} sorteios</td></tr>`).join('');
+  } else {
+    tbodyA.innerHTML = '<tr><td class="text-slate-500 p-2">Sem dados.</td></tr>';
   }
 }
 
-// ---------------------- IMPORTAR (real, mesma API testada) ----------------------
+// =====================================================================
+// PREVISÕES (congeladas + avaliadas)
+// =====================================================================
+const VEREDITO_TEXTO = {
+  SUPERA_ALEATORIO_95: 'supera o aleatório (p<0,05)',
+  PIOR_QUE_ALEATORIO_95: 'pior que o aleatório (p<0,05)',
+  SEM_DIFERENCA_SIGNIFICATIVA: 'sem diferença significativa do aleatório',
+  BASELINE: 'baseline de comparação',
+  SEM_DADOS: 'sem dados'
+};
+
+function badgeVeredito(v) {
+  const cor = v === 'SUPERA_ALEATORIO_95' ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+    : v === 'PIOR_QUE_ALEATORIO_95' ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+    : 'bg-slate-600/30 text-slate-300 border-slate-600';
+  return `<span class="text-[10px] px-2 py-0.5 rounded border ${cor}">${VEREDITO_TEXTO[v] || v}</span>`;
+}
+
+async function carregarPrevisoes() {
+  const el = document.getElementById('previsao-modelos');
+  el.innerHTML = '<div class="bg-dark-800 border border-slate-800 p-4 rounded-xl"><p class="text-xs text-slate-400">Gerando/recuperando previsões congeladas… (primeira carga pode levar alguns segundos)</p></div>';
+  try {
+    const res = await fetch('/api/predictions');
+    const d = await res.json();
+    if (d.erro) { el.innerHTML = `<div class="bg-rose-500/10 border border-rose-500/30 p-4 rounded-xl text-xs text-rose-300">${d.erro} ${d.detalhe || ''}</div>`; return; }
+
+    // --- cabeçalho do alvo
+    alvoDt = new Date(d.proxima.alvo.dt);
+    const dt = d.proxima.alvo;
+    document.getElementById('alvo-desc').textContent =
+      `${fmtData(dt.dt)} às ${alvoDt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })} · ${dt.label} (${dt.sessao})`;
+    const dadosAte = d.dadosAte ? fmtData(d.dadosAte) : '—';
+    document.getElementById('alvo-dados').innerHTML =
+      `Dados coletados até <b class="text-slate-200">${dadosAte}</b>` +
+      (d.proxima.datasetHash ? ` · hash dos dados <code class="text-cyan-400">${d.proxima.datasetHash.slice(0, 12)}…</code>` : '');
+    iniciarContagem();
+
+    // --- aviso de dados defasados
+    const aviso = document.getElementById('previsao-aviso');
+    if (d.dadosAte) {
+      const dias = Math.floor((Date.now() - new Date(d.dadosAte + 'T12:00:00')) / 86400000);
+      if (dias > 2) {
+        aviso.classList.remove('hidden');
+        aviso.textContent = `⚠️ Os resultados oficiais estão ${dias} dia(s) atrás (${dadosAte}). As previsões usam esses dados — clique em "Sincronizar" (ou aguarde a atualização automática) para atualizar.`;
+      } else aviso.classList.add('hidden');
+    }
+
+    if (d.proxima.erro) {
+      el.innerHTML = `<div class="bg-amber-500/10 border border-amber-500/30 p-4 rounded-xl text-xs text-amber-300">${d.proxima.erro}</div>`;
+      return;
+    }
+
+    // --- cartões por motor
+    el.innerHTML = d.proxima.modelos.map(m => {
+      const bt = m.backtest;
+      const badge = bt
+        ? `<div class="text-[10px] text-slate-400 mt-2 leading-relaxed">
+             Backtest walk-forward (${bt.n} avaliações): <b class="text-slate-200">${fmtPct(bt.taxaAlgum)}</b> ≥1 prêmio ·
+             aleatório <b class="text-slate-200">${fmtPct(bt.taxaAleatorio)}</b> ·
+             1º prêmio <b class="text-slate-200">${fmtPct(bt.taxa1o)}</b><br>
+             ${badgeVeredito(bt.veredito)}
+           </div>`
+        : '<div class="text-[10px] text-slate-500 mt-2">backtest indisponível (dados insuficientes)</div>';
+      const nums = (m.itens || []).map(i =>
+        `<div class="numero-chip bg-dark-900 border border-slate-700 rounded px-2 py-1 text-center text-sm font-bold text-cyan-300" title="centena ${i.centena}">${i.numero}</div>`).join('');
+      const centenas = [...new Set((m.itens || []).map(i => i.centena))].join(' · ');
+      return `
+      <div class="bg-dark-800 border border-slate-800 p-4 rounded-xl">
+        <div class="flex justify-between items-start gap-2">
+          <h3 class="font-bold text-sm">${m.nome}</h3>
+          <span class="text-[10px] px-2 py-0.5 rounded bg-slate-700 text-slate-300 mono">top-10</span>
+        </div>
+        <p class="text-[11px] text-slate-400 mt-1">${m.desc}</p>
+        <div class="grid grid-cols-5 gap-1.5 mt-3">${nums}</div>
+        <p class="text-[10px] text-slate-500 mt-2 mono">centenas: ${centenas}</p>
+        ${badge}
+      </div>`;
+    }).join('');
+
+    // --- histórico agrupado por sorteio
+    renderHistoricoPrevisoes(d.historico, d.estatisticas);
+  } catch (e) {
+    el.innerHTML = `<div class="bg-rose-500/10 border border-rose-500/30 p-4 rounded-xl text-xs text-rose-300">Falha ao carregar previsões: ${e.message}</div>`;
+  }
+}
+
+function renderHistoricoPrevisoes(historico, stats) {
+  const tbody = document.getElementById('tabela-historico-previsoes');
+  document.getElementById('historico-stats').textContent = stats.avaliadas
+    ? `${stats.acertosAlgum}/${stats.avaliadas} com ≥1 acerto (${fmtPct(stats.taxaAlgum)}) · ${stats.acertos1o} com 1º prêmio`
+    : 'nenhuma previsão avaliada ainda';
+
+  if (!historico.length) {
+    tbody.innerHTML = '<tr><td colspan="7" class="text-slate-500 p-2">Nenhuma previsão avaliada ainda — elas aparecem aqui quando o sorteio-alvo tem resultado oficial coletado.</td></tr>';
+    return;
+  }
+
+  const porData = new Map();
+  historico.forEach(h => {
+    const chave = (h.alvo && h.alvo.dataAlvo) || new Date(h.alvo.dt).toLocaleDateString('pt-BR');
+    if (!porData.has(chave)) porData.set(chave, {});
+    porData.get(chave)[h.motor] = h;
+  });
+
+  const OrDEM = ['frequencia', 'atraso', 'markov', 'combinado', 'aleatorio'];
+  const linhas = [];
+  porData.forEach((porMotor, dataAlvo) => {
+    const exemplo = Object.values(porMotor)[0];
+    const alvoNums = exemplo && exemplo.metricas ? exemplo.metricas.alvo : [];
+    const celulas = OrDEM.map(id => {
+      const h = porMotor[id];
+      if (!h) return '<td class="p-2 text-center text-slate-600">—</td>';
+      const m = h.metricas || {};
+      const hit = m.hitAlgum ? '✓' : '✗';
+      const cor = m.hitAlgum ? 'text-emerald-400' : 'text-slate-500';
+      const um = m.hit1o ? ' <b class="text-cyan-400">1º</b>' : '';
+      const det = `1º prêmio: ${m.alvo ? m.alvo[0] : '?'} · acertos: ${(m.acertos || []).join(', ') || 'nenhum'}`;
+      return `<td class="p-2 text-center ${cor}" title="${det}">${hit}${um}</td>`;
+    });
+    linhas.push(`<tr class="border-b border-slate-800/60">
+      <td class="p-2 text-slate-300">${dataAlvo}</td>
+      ${celulas.join('')}
+      <td class="p-2 text-slate-400">${alvoNums.slice(0, 10).join(' ')}</td></tr>`);
+  });
+  tbody.innerHTML = linhas.slice(0, 40).join('') +
+    (linhas.length > 40 ? `<tr><td colspan="7" class="text-slate-500 p-2">Mostrando 40 de ${linhas.length} sorteios avaliados.</td></tr>` : '');
+}
+
+function iniciarContagem() {
+  clearInterval(timerContagem);
+  const tick = () => {
+    if (!alvoDt) return;
+    const diff = alvoDt.getTime() - Date.now();
+    const el = document.getElementById('alvo-contagem');
+    if (diff <= 0) { el.textContent = 'sorteando…'; return; }
+    const d = Math.floor(diff / 86400000);
+    const h = Math.floor((diff % 86400000) / 3600000);
+    const m = Math.floor((diff % 3600000) / 60000);
+    const s = Math.floor((diff % 60000) / 1000);
+    el.textContent = (d ? `${d}d ` : '') + `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  };
+  tick();
+  timerContagem = setInterval(tick, 1000);
+}
+
+// =====================================================================
+// LABORATÓRIO / BACKTEST
+// =====================================================================
+function prepararLab() {
+  document.getElementById('lab-status').textContent = 'Pronto. Parâmetros padrão medem todos os sorteios elegíveis.';
+}
+
+async function rodarBacktestUI() {
+  const botao = document.getElementById('lab-botao');
+  const status = document.getElementById('lab-status');
+  const body = {
+    topK: parseInt(document.getElementById('lab-topk').value, 10) || 10,
+    janela: parseInt(document.getElementById('lab-janela').value, 10) || 500,
+    passo: parseInt(document.getElementById('lab-passo').value, 10) || 1,
+    sessao: document.getElementById('lab-sessao').value || null,
+    persistir: document.getElementById('lab-persistir').checked
+  };
+  const ultimos = parseInt(document.getElementById('lab-ultimos').value, 10);
+  if (ultimos > 0) body.ultimos = ultimos;
+
+  botao.disabled = true;
+  status.textContent = 'Rodando walk-forward sobre a série inteira… isso pode levar alguns segundos.';
+  document.getElementById('lab-resultado').classList.add('hidden');
+  document.getElementById('lab-veredito').classList.add('hidden');
+
+  try {
+    const res = await fetch('/api/analysis/backtest', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    const r = await res.json();
+    if (r.erro) { status.innerHTML = `<span class="text-rose-400">${r.erro}</span>`; return; }
+    renderBacktest(r);
+    status.textContent = `Concluído: ${r.nAvaliacoes} avaliações (${r.periodo.de} → ${r.periodo.ate}).`;
+  } catch (e) {
+    status.innerHTML = `<span class="text-rose-400">Falha: ${e.message}</span>`;
+  } finally {
+    botao.disabled = false;
+  }
+}
+
+function renderBacktest(r) {
+  const algumSupera = r.motores.filter(m => m.comparacaoAoAleatorio.veredito === 'SUPERA_ALEATORIO_95');
+  const algumPior = r.motores.filter(m => m.comparacaoAoAleatorio.veredito === 'PIOR_QUE_ALEATORIO_95');
+
+  const box = document.getElementById('lab-veredito');
+  box.className = 'p-4 rounded-xl text-xs border ' + (algumSupera.length
+    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+    : 'bg-amber-500/10 border-amber-500/30 text-amber-300');
+  box.innerHTML = algumSupera.length
+    ? `<b>Resultado:</b> ${algumSupera.map(m => m.nome).join(', ')} superaram o baseline aleatório com significância estatística (p&lt;0,05) em ${r.nAvaliacoes} avaliações.`
+    : `<b>Resultado honesto:</b> nenhum motor superou o baseline aleatório com significância estatística em ${r.nAvaliacoes} avaliações` +
+      (algumPior.length ? ` (${algumPior.map(m => m.nome).join(', ')} ficaram piores, p&lt;0,05)` : '') +
+      `. Isso é o esperado quando os sorteios são aleatórios — a tabela mostra os números crus, sem maquiagem.`;
+
+  document.getElementById('lab-periodo').innerHTML =
+    `Período avaliado: <b class="text-slate-200">${r.periodo.de} → ${r.periodo.ate}</b> · ` +
+    `${r.nAvaliacoes} cortes · aquecimento de ${r.config.aquecimento} sorteios · top-K ${r.config.topK} · janela ${r.config.janela} · passo ${r.config.passo}` +
+    (r.config.sessao ? ` · sessão ${r.config.sessao}` : '') +
+    ` · esperado teórico do aleatório: <b class="text-slate-200">${fmtPct(r.esperadoTeorico.algumPremio, 3)}</b> ≥1 prêmio`;
+
+  document.getElementById('tabela-backtest').innerHTML = r.motores.map(m => {
+    const c = m.comparacaoAoAleatorio;
+    const linha = m.id === 'aleatorio' ? 'bg-slate-800/40' : '';
+    return `<tr class="border-b border-slate-800/60 ${linha}">
+      <td class="p-2 text-slate-200 font-bold">${m.nome}</td>
+      <td class="p-2 text-right text-slate-400">${m.n}</td>
+      <td class="p-2 text-right text-slate-300">${m.acertosAlgum}</td>
+      <td class="p-2 text-right text-cyan-300">${fmtPct(m.taxaAlgum)} <span class="text-slate-500">(${fmtPct(m.icAlgum[0])}–${fmtPct(m.icAlgum[1])})</span></td>
+      <td class="p-2 text-right ${c.lift > 1 ? 'text-emerald-400' : 'text-slate-400'}">${c.lift != null ? c.lift.toFixed(2) + 'x' : '—'}</td>
+      <td class="p-2 text-right text-slate-400">${c.pValor != null ? c.pValor.toFixed(3) : '—'}</td>
+      <td class="p-2">${badgeVeredito(c.veredito)}</td>
+    </tr>`;
+  }).join('');
+
+  document.getElementById('lab-resultado').classList.remove('hidden');
+
+  const ctx = document.getElementById('chartBacktest').getContext('2d');
+  if (chartBacktest) chartBacktest.destroy();
+  chartBacktest = new Chart(ctx, {
+    type: 'bar',
+    data: {
+      labels: r.motores.map(m => m.nome),
+      datasets: [
+        { label: 'Taxa observada (%)', data: r.motores.map(m => +(m.taxaAlgum * 100).toFixed(3)),
+          backgroundColor: r.motores.map(m => m.id === 'aleatorio' ? 'rgba(148,163,184,0.6)' : 'rgba(6,182,212,0.6)'),
+          borderColor: '#06b6d4', borderWidth: 1 },
+        { label: 'Esperado teórico (%)', type: 'line',
+          data: r.motores.map(() => +(r.esperadoTeorico.algumPremio * 100).toFixed(3)),
+          borderColor: '#f59e0b', borderDash: [6, 4], pointRadius: 0, borderWidth: 2 }
+      ]
+    },
+    options: { responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { labels: { color: '#94a3b8' } } },
+      scales: { x: { ticks: { color: '#64748b' }, grid: { color: '#1f2937' } },
+                y: { ticks: { color: '#64748b' }, grid: { color: '#1f2937' }, beginAtZero: true } } }
+  });
+}
+
+// =====================================================================
+// IMPORTAR (real, mesma API testada)
+// =====================================================================
 let ultimoPreview = null, ultimoTexto = null, ultimaFonte = null;
 
 async function prevColar() {
@@ -245,6 +758,7 @@ function renderPreview(data) {
           <option value="">— escolher —</option>
           <option value="MANHA">Mapear p/ MANHÃ</option>
           <option value="TARDE">Mapear p/ TARDE</option>
+          <option value="TARDE_II">Mapear p/ TARDE II</option>
           <option value="NOITE">Mapear p/ NOITE</option>
           <option value="NEW">Criar nova sessão</option>
           <option value="IGNORE">Ignorar</option>
@@ -270,21 +784,36 @@ function renderPreview(data) {
 }
 
 async function confirmarImportacao() {
-  if (ultimaFonte !== 'paste') return alert('A confirmação nesta tela cobre a colagem manual. Para Excel, me avise que eu ligo a gravação em lote.');
+  if (!ultimoPreview) return;
   const mapeamentosSessao = {};
   document.querySelectorAll('#previewArea select[data-raw]').forEach(sel => { if (sel.value) mapeamentosSessao[sel.dataset.raw] = sel.value; });
-  const faltando = (ultimoPreview.sessoesNaoMapeadas||[]).filter(s => !mapeamentosSessao[s.rawValue]);
-  if (faltando.length && !confirm(`Sessões ainda não decididas (${faltando.map(s=>s.rawValue).join(', ')}) não serão gravadas. Continuar?`)) return;
-  const res = await fetch('/api/import/paste/confirm', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ importJobId: ultimoPreview.importJobId, texto: ultimoTexto, mapeamentosSessao }) });
+  const faltando = (ultimoPreview.sessoesNaoMapeadas || []).filter(s => !mapeamentosSessao[s.rawValue]);
+  if (faltando.length && !confirm(`Sessões ainda não decididas (${faltando.map(s => s.rawValue).join(', ')}) não serão gravadas. Continuar?`)) return;
+
+  let url, body;
+  if (ultimaFonte === 'excel') {
+    url = '/api/import/excel/confirm';
+    body = { importJobId: ultimoPreview.importJobId, linhas: ultimoPreview.linhas, mapeamentosSessao };
+  } else {
+    url = '/api/import/paste/confirm';
+    body = { importJobId: ultimoPreview.importJobId, texto: ultimoTexto, mapeamentosSessao };
+  }
+
+  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const data = await res.json();
-  if (data.erro) return alert(data.erro);
-  alert(`Importação concluída. Inseridos: ${data.inseridos}. Ignorados (já existiam): ${data.ignoradosPorDuplicidade}.`);
+  if (data.erro) return alert(data.erro + (data.detalhe ? '\n' + data.detalhe : ''));
+  let msg = `Importação concluída. Inseridos: ${data.inseridos}. Ignorados (já existiam): ${data.ignoradosPorDuplicidade}.`;
+  if (data.ignoradasPorValidacao) msg += `\nLinhas rejeitadas na revalidação do servidor: ${data.ignoradasPorValidacao}.`;
+  alert(msg);
   document.getElementById('previewArea').innerHTML = '';
   document.getElementById('txtColar').value = '';
+  ultimoPreview = null;
   switchTab('dashboard');
 }
 
-// ---------------------- HISTÓRICO (real) ----------------------
+// =====================================================================
+// HISTÓRICO (real)
+// =====================================================================
 async function carregarHistorico() {
   const res = await fetch('/api/draws?limit=50');
   const draws = await res.json();
@@ -296,18 +825,151 @@ async function carregarHistorico() {
   }).join('');
 }
 
-// ---------------------- ROADMAP ----------------------
-document.getElementById('agents-grid').innerHTML = ROADMAP_AGENTES.map(a => `
-  <div class="bg-dark-800 border border-slate-800 p-4 rounded-xl space-y-2">
-    <div class="flex justify-between items-start">
-      <span class="text-xs px-2 py-0.5 rounded bg-slate-700 text-slate-400 mono">PLANEJADO</span>
-    </div>
-    <h3 class="font-bold text-sm">${a.nome}</h3>
-    <p class="text-xs text-slate-400">${a.desc}</p>
-  </div>`).join('');
+// =====================================================================
+// SINCRONIZAR (fonte oficial)
+// =====================================================================
+async function carregarStatusSync() {
+  const el = document.getElementById('sync-status');
+  try {
+    const res = await fetch('/api/sync/last');
+    const s = await res.json();
+    if (!s) { el.textContent = 'Nenhuma sincronização executada ainda.'; return; }
+    el.innerHTML = `Último sync: run #${s.id} · pg ${s.pagina_inicio}-${s.pagina_fim} · ` +
+      `${s.pages_fetched} páginas · +${s.draws_inseridos} sorteios · ` +
+      `${s.resultados_inseridos} resultados inseridos · ${s.resultados_corrigidos} corrigidos · ` +
+      `<span class="${s.status === 'DONE' ? 'text-emerald-400' : 'text-amber-400'}">${s.status}</span>`;
+  } catch (e) { el.textContent = 'Não foi possível ler o status: ' + e.message; }
+}
 
-// inicializa
+async function sincronizar(de, ate) {
+  const log = document.getElementById('sync-log');
+  log.classList.remove('hidden');
+  log.textContent = `Buscando páginas ${de}…${ate}. Aguarde — a fonte é consultada com pausa entre as páginas.\n`;
+  try {
+    const res = await fetch('/api/sync/official', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paginaInicio: de, paginaFim: ate })
+    });
+    const s = await res.json();
+    if (s.erro) { log.textContent += '\nERRO: ' + s.erro + (s.detalhe ? ' — ' + s.detalhe : ''); return; }
+    log.textContent += JSON.stringify({
+      paginas: s.paginas, blocos: s.blocos, sorteiosNovos: s.drawsInseridos,
+      sorteiosAtualizados: s.drawsAtualizados, resultadosInseridos: s.resultadosInseridos,
+      resultadosCorrigidos: s.resultadosCorrigidos,
+      datasInvalidasRejeitadas: s.datasInvalidas, erros: s.erros
+    }, null, 2);
+    carregarStatusSync();
+  } catch (e) { log.textContent += '\nERRO: ' + e.message; }
+}
+
+// =====================================================================
+// AUDITORIA & BACKUP
+// =====================================================================
+async function carregarAuditoria() {
+  const tbody = document.getElementById('tabela-auditoria');
+  try {
+    const res = await fetch('/api/audit?limit=50');
+    const eventos = await res.json();
+    if (!eventos.length) { tbody.innerHTML = `<tr><td class="p-2 text-slate-500">Nenhum evento registrado.</td></tr>`; return; }
+    tbody.innerHTML = eventos.map(ev => {
+      const p = ev.payload_json || {};
+      let detalhe = '';
+      if (ev.event_type === 'CORRECTION') {
+        detalhe = (p.correcoes || []).map(c =>
+          `${c.data} ${c.sessao} pos.${c.pos}: ${c.antigo} → <span class="text-amber-400">${c.novo}</span>`).join('<br>');
+      } else if (ev.event_type === 'SYNC') {
+        detalhe = `run #${p.runId}: ${p.paginas} pg, +${p.drawsInseridos} sorteios, ${p.resultadosCorrigidos} correções` +
+          ((p.datasInvalidas || []).length ? ` · <span class="text-amber-400">${p.datasInvalidas.length} datas rejeitadas na fonte</span>` : '');
+      } else if (ev.event_type === 'SYNC_AUTO') {
+        detalhe = p.erro ? `<span class="text-rose-400">erro: ${p.erro}</span>`
+          : `automático: run #${p.runId}, +${p.drawsInseridos || 0} sorteios, ${p.previsoesAvaliadas || 0} previsões avaliadas`;
+      } else if (ev.event_type === 'IMPORT') {
+        detalhe = `${p.kind}: ${p.inseridos} inseridos, ${p.ignoradosPorDuplicidade} já existentes`;
+      } else if (ev.event_type === 'PREDICTION') {
+        detalhe = p.acao === 'FROZEN'
+          ? `previsão congelada p/ ${p.alvo ? p.alvo.data : '?'} ${p.alvo ? p.alvo.sessao : ''} · ${p.criado} motores · hash ${String(p.datasetHash || '').slice(0, 10)}…`
+          : `${p.avaliadas} previsões avaliadas contra resultado oficial`;
+      } else if (ev.event_type === 'BACKTEST') {
+        detalhe = `topK ${p.topK}, janela ${p.janela}, passo ${p.passo} · ${p.nAvaliacoes} avaliações · ${p.periodo ? p.periodo.de + ' → ' + p.periodo.ate : ''}`;
+      } else {
+        detalhe = JSON.stringify(ev.payload_json).slice(0, 160);
+      }
+      const cor = ['CORRECTION'].includes(ev.event_type) ? 'text-amber-400' : 'text-cyan-400';
+      return `<tr class="border-b border-slate-800/60"><td class="p-2">${ev.id}</td>` +
+        `<td class="p-2 ${cor}">${ev.event_type}</td>` +
+        `<td class="p-2 text-slate-400">${new Date(ev.created_at).toLocaleString('pt-BR')}</td>` +
+        `<td class="p-2">${detalhe}</td></tr>`;
+    }).join('');
+  } catch (e) { tbody.innerHTML = `<tr><td class="p-2 text-rose-400">${e.message}</td></tr>`; }
+}
+
+// =====================================================================
+// ROADMAP (com estado real)
+// =====================================================================
+const ROADMAP = [
+  { fase: 'Fase 0', nome: 'Dados oficiais + auditoria', status: 'IMPLEMENTADO',
+    desc: 'Coleta de lotece.com.br, importação com confirmação, correções auditadas, backup JSON.' },
+  { fase: 'Fase 4', nome: 'Backtest walk-forward', status: 'IMPLEMENTADO',
+    desc: 'Validação cronológica sem vazamento de futuro, IC de Wilson, teste de duas proporções contra aleatório.' },
+  { fase: 'Fase 5', nome: 'Motores: Frequência · Atraso · Markov · Combinado', status: 'IMPLEMENTADO',
+    desc: 'Quatro motores + baseline aleatório reproduzível, todos medidos no Laboratório.' },
+  { fase: 'Fase 6', nome: 'Previsões congeladas + avaliação', status: 'IMPLEMENTADO',
+    desc: 'Previsão gravada com hash antes do sorteio; avaliação automática quando o resultado oficial chega.' },
+  { fase: 'Fase 1', nome: 'Análise estatística descritiva', status: 'IMPLEMENTADO',
+    desc: 'Frequência, atrasos, dígitos por casa, centenas, soma, χ² de uniformidade e taxa de repetição.' },
+  { fase: 'Fase 2-3', nome: 'Importação Excel/colagem', status: 'IMPLEMENTADO',
+    desc: 'Pré-visualização, revalidação no servidor e decisão explícita de sessão.' },
+  { fase: 'Decisão', nome: 'Eras antigas da fonte (ordinal/horária)', status: 'AGUARDANDO',
+    desc: '1.941 blocos de 2018-2021 com 2 sorteios/dia precisam de mapeamento decidido por gente — não por chute.' },
+  { fase: 'Fase 9+', nome: 'Bayes · Machine Learning · Monte Carlo', status: 'PLANEJADO',
+    desc: 'Só entram aqui quando existirem de verdade, com benchmark contra aleatório — como os atuais.' }
+];
+
+function renderRoadmap() {
+  document.getElementById('agents-grid').innerHTML = ROADMAP.map(a => {
+    const cor = a.status === 'IMPLEMENTADO' ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+      : a.status === 'AGUARDANDO' ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+      : 'bg-slate-700/40 text-slate-400 border-slate-600';
+    return `
+    <div class="bg-dark-800 border border-slate-800 p-4 rounded-xl space-y-2">
+      <div class="flex justify-between items-start gap-2">
+        <span class="text-[10px] px-2 py-0.5 rounded bg-slate-700 text-slate-400 mono">${a.fase}</span>
+        <span class="text-[10px] px-2 py-0.5 rounded border ${cor}">${a.status}</span>
+      </div>
+      <h3 class="font-bold text-sm">${a.nome}</h3>
+      <p class="text-xs text-slate-400">${a.desc}</p>
+    </div>`;
+  }).join('');
+}
+
+// =====================================================================
+// ATUALIZAÇÃO AUTOMÁTICA (em segundo plano, com throttle no servidor)
+// =====================================================================
+async function atualizarAutomatica() {
+  try {
+    const res = await fetch('/api/sync/auto', { method: 'POST' });
+    const j = await res.json();
+    if (j.iniciado) {
+      showToast('🔄 Atualizando resultados da fonte oficial em segundo plano…', 9000);
+      setTimeout(async () => {
+        // dá tempo do coletor terminar e reavaliar as previsões
+        showToast('✅ Resultados atualizados. Recarregando os dados…', 4000);
+        if (abaAtual === 'dashboard') carregarDashboard();
+        else if (abaAtual === 'previsoes') carregarPrevisoesSeVisivel();
+        else if (abaAtual === 'sync') carregarStatusSync();
+      }, 15000);
+    }
+  } catch (e) { /* silencioso: a atualização automática é um extra, não um bloqueio */ }
+}
+
+function carregarPrevisoesSeVisivel() { if (abaAtual === 'previsoes') carregarPrevisoes(); }
+
+// =====================================================================
+// Inicialização
+// =====================================================================
+renderRoadmap();
 switchTab('dashboard');
+atualizarAutomatica();
 </script>
 </body>
 </html>
