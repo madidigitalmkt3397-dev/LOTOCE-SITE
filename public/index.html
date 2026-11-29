@@ -43,6 +43,7 @@
                 <button onclick="switchTab('dashboard')" id="btn-dashboard" class="tab-btn px-3 py-1.5 text-xs font-medium rounded-md transition">Dashboard</button>
                 <button onclick="switchTab('previsoes')" id="btn-previsoes" class="tab-btn px-3 py-1.5 text-xs font-medium rounded-md transition">Previsões</button>
                 <button onclick="switchTab('lab')" id="btn-lab" class="tab-btn px-3 py-1.5 text-xs font-medium rounded-md transition">Laboratório</button>
+                <button onclick="switchTab('ia')" id="btn-ia" class="tab-btn px-3 py-1.5 text-xs font-medium rounded-md transition">IA &amp; Monte Carlo</button>
                 <button onclick="switchTab('sync')" id="btn-sync" class="tab-btn px-3 py-1.5 text-xs font-medium rounded-md transition">Sincronizar</button>
                 <button onclick="switchTab('importar')" id="btn-importar" class="tab-btn px-3 py-1.5 text-xs font-medium rounded-md transition">Importar</button>
                 <button onclick="switchTab('historico')" id="btn-historico" class="tab-btn px-3 py-1.5 text-xs font-medium rounded-md transition">Histórico</button>
@@ -216,6 +217,132 @@
             </div>
         </section>
 
+        <!-- ======================= IA & MONTE CARLO ======================= -->
+        <section id="tab-ia" class="space-y-6 hidden">
+            <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl space-y-4">
+                <div>
+                    <h2 class="font-bold text-sm">🧠 Laboratório de IA — teste honesto, não promessa</h2>
+                    <p class="text-xs text-slate-400 mt-1">
+                        Treina <b>dois modelos de verdade</b> em JS puro (regressão logística softmax e rede neural MLP
+                        com backprop) sobre 111 features de histórico — sempre com sorteios <b>anteriores</b> aos que
+                        prevê (walk-forward por blocos, anti-vazamento testado). Depois compara contra o baseline
+                        aleatório com IC95 e p-valor, e publica <b>o veredito que sair</b>. A hipótese dos dados
+                        (χ² p=0,094) é que a IA vai <b>empatar</b> — é esse o resultado esperado de um teste sério.
+                    </p>
+                </div>
+                <div class="flex items-center gap-3 flex-wrap">
+                    <button onclick="treinarIaUI()" id="ia-botao" class="px-4 py-2 bg-indigo-500 hover:bg-indigo-400 text-white font-semibold text-xs rounded-lg">🧠 Treinar modelos agora</button>
+                    <span id="ia-status" class="text-xs text-slate-400 mono"></span>
+                </div>
+                <div id="ia-progresso" class="hidden">
+                    <div class="h-2 bg-dark-900 rounded-full overflow-hidden border border-slate-700">
+                        <div id="ia-barra" class="h-full bg-indigo-500 transition-all" style="width:0%"></div>
+                    </div>
+                    <p id="ia-progresso-texto" class="text-[11px] text-slate-400 mt-1 mono"></p>
+                </div>
+            </div>
+
+            <div id="ia-veredito" class="hidden"></div>
+
+            <div id="ia-resultado" class="hidden space-y-6">
+                <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl">
+                    <h2 class="font-bold text-sm mb-1">Resultado por modelo</h2>
+                    <p id="ia-periodo" class="text-xs text-slate-400 mb-3"></p>
+                    <div class="overflow-x-auto"><table class="w-full text-xs mono"><thead>
+                        <tr class="text-slate-400 border-b border-slate-800">
+                            <th class="p-2 text-left">Modelo</th>
+                            <th class="p-2 text-right">Aval.</th>
+                            <th class="p-2 text-right">Acertos ≥1 prêmio</th>
+                            <th class="p-2 text-right">Taxa (IC 95%)</th>
+                            <th class="p-2 text-right">Lift vs aleatório</th>
+                            <th class="p-2 text-right">p-valor</th>
+                            <th class="p-2 text-left">Veredito</th>
+                        </tr>
+                    </thead><tbody id="tabela-ia"></tbody></table></div>
+                </div>
+                <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl">
+                    <h2 class="font-bold text-sm mb-1">Diagnóstico do treino</h2>
+                    <p class="text-xs text-slate-400 mb-3">Perda (entropia cruzada) — <b>2,3026</b> = chute uniforme
+                        (nada aprendido). Quanto mais abaixo de 2,30, mais o modelo aprendeu do passado… sem garantia
+                        de que isso ajude no futuro (é exatamente o que a tabela mede).</p>
+                    <div class="overflow-x-auto"><table class="w-full text-xs mono"><thead>
+                        <tr class="text-slate-400 border-b border-slate-800">
+                            <th class="p-2 text-left">Modelo</th>
+                            <th class="p-2 text-right">Bloco</th>
+                            <th class="p-2 text-right">Amostras</th>
+                            <th class="p-2 text-right">Épocas</th>
+                            <th class="p-2 text-right">Perda final</th>
+                            <th class="p-2 text-right">Tempo</th>
+                        </tr>
+                    </thead><tbody id="tabela-ia-treinos"></tbody></table></div>
+                </div>
+            </div>
+
+            <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl text-xs text-slate-400 space-y-2">
+                <h3 class="font-bold text-sm text-slate-200">O que este laboratório garante — e o que não garante</h3>
+                <ul class="list-disc pl-4 space-y-1">
+                    <li><b>Garante:</b> nenhum treino vê o futuro; cada bloco de teste é prevido com modelos treinados só no passado; a comparação é contra aleatório puro com o mesmo número de sorteios; tudo é reproduzível (semente fixa) e persistido na auditoria.</li>
+                    <li><b>Não garante:</b> acerto em loteria. Se os sorteios são aleatórios, <b>nenhum modelo aprende padrão</b> — a perda de treino pode cair (overfitting no passado) enquanto a taxa de acerto no futuro empata com o aleatório. É por isso que a métrica final é o p-valor contra o baseline, não a perda de treino.</li>
+                    <li>Se um dia algum modelo superar o baseline com p&lt;0,05, isso é <b>suspeita de enviesamento da fonte</b> para investigar — não mágica. O veredito aparece aqui automaticamente.</li>
+                </ul>
+            </div>
+
+            <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl space-y-4">
+                <div>
+                    <h2 class="font-bold text-sm">🎲 Monte Carlo de Banca — gestão de risco (estilo Vegas)</h2>
+                    <p class="text-xs text-slate-400 mt-1">
+                        Isto <b>não prevê número</b> — sorteio é independente. Ele responde a pergunta certa:
+                        <b>dado</b> a probabilidade real de acerto e o prêmio, o que acontece com a sua banca ao longo
+                        de N sorteios? Simula milhares de carreiras e mostra probabilidade de lucro, de bater a meta,
+                        de estourar o stop-loss, o <b>valor esperado por sorteio</b> e a fração <b>Kelly</b>
+                        (a aposta ótima quando — e só quando — o EV é positivo). Confira os valores de prêmio no
+                        regulamento oficial do LOTOCE.
+                    </p>
+                </div>
+                <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
+                    <label class="text-xs text-slate-400">Banca inicial (R$)
+                        <input id="mc-banca" type="number" min="1" value="500" class="mt-1 w-full bg-dark-900 border border-slate-700 rounded p-2 text-xs mono text-slate-200"></label>
+                    <label class="text-xs text-slate-400">Aposta/sorteio (R$)
+                        <input id="mc-aposta" type="number" min="0.01" step="0.01" value="10" class="mt-1 w-full bg-dark-900 border border-slate-700 rounded p-2 text-xs mono text-slate-200"></label>
+                    <label class="text-xs text-slate-400">Prêmio no acerto (R$)
+                        <input id="mc-premio" type="number" min="0.01" step="0.01" value="2000" class="mt-1 w-full bg-dark-900 border border-slate-700 rounded p-2 text-xs mono text-slate-200"></label>
+                    <label class="text-xs text-slate-400">P(acerto) por sorteio
+                        <input id="mc-p" type="number" min="0" max="1" step="0.00001" value="0.00925" class="mt-1 w-full bg-dark-900 border border-slate-700 rounded p-2 text-xs mono text-slate-200" title="medido: 0,925% com top-10 (≥1 prêmio)"></label>
+                    <label class="text-xs text-slate-400">Sorteios/carreira
+                        <input id="mc-sorteios" type="number" min="1" max="100000" value="1000" class="mt-1 w-full bg-dark-900 border border-slate-700 rounded p-2 text-xs mono text-slate-200"></label>
+                    <label class="text-xs text-slate-400">Simulações
+                        <input id="mc-simulacoes" type="number" min="1" max="100000" value="5000" class="mt-1 w-full bg-dark-900 border border-slate-700 rounded p-2 text-xs mono text-slate-200"></label>
+                    <label class="text-xs text-slate-400">Meta (R$, opcional)
+                        <input id="mc-meta" type="number" min="0" placeholder="—" class="mt-1 w-full bg-dark-900 border border-slate-700 rounded p-2 text-xs mono text-slate-200"></label>
+                    <label class="text-xs text-slate-400">Stop-loss % da banca
+                        <input id="mc-stop" type="number" min="1" max="99" placeholder="—" class="mt-1 w-full bg-dark-900 border border-slate-700 rounded p-2 text-xs mono text-slate-200"></label>
+                </div>
+                <div class="flex items-center gap-3">
+                    <button onclick="rodarMonteCarloUI()" id="mc-botao" class="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-black font-semibold text-xs rounded-lg">🎲 Simular 5.000 carreiras</button>
+                    <span id="mc-status" class="text-xs text-slate-400 mono"></span>
+                </div>
+            </div>
+
+            <div id="mc-resultado" class="hidden space-y-6">
+                <div id="mc-veredito" class="p-4 rounded-xl text-xs border"></div>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-3" id="mc-cards"></div>
+                <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl">
+                    <h2 class="font-bold text-sm mb-1">Distribuição da banca final</h2>
+                    <p class="text-xs text-slate-400 mb-3">Cada barra = quantas carreiras terminaram naquela faixa de saldo (após N sorteios, com meta/stop aplicados quando informados).</p>
+                    <div class="h-64"><canvas id="chartMonteCarlo"></canvas></div>
+                </div>
+            </div>
+
+            <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl text-xs text-slate-400 space-y-2">
+                <h3 class="font-bold text-sm text-slate-200">Por que isto separa jogador profissional de falido</h3>
+                <ul class="list-disc pl-4 space-y-1">
+                    <li><b>Valor esperado (EV):</b> se o EV por sorteio é negativo, a casa tem vantagem — jogar mais aumenta a perda esperada, não a chance de "recuperar". O Kelly só recomenda apostar quando o EV é positivo.</li>
+                    <li><b>Memória de banca:</b> mesmo com EV positivo, apostar demais por sorteio arruina antes do longo prazo aparecer (o "ruído de caminho"). A fração Kelly é o equilíbrio matemático entre crescer e não quebrar.</li>
+                    <li><b>Sem vantagem legítima</b> (como é o caso de loteria sem erro do oponente), a conclusão profissional é simples: <b>não existe sizing que transforme EV negativo em lucro</b> — esta simulação mostra isso em reais.</li>
+                </ul>
+            </div>
+        </section>
+
         <!-- ======================= SINCRONIZAR (fonte oficial) ======================= -->
         <section id="tab-sync" class="space-y-6 hidden">
             <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl space-y-3">
@@ -321,7 +448,7 @@ Dia 13/07/2026
 // =====================================================================
 // Estado geral
 // =====================================================================
-const TABS = ['dashboard', 'previsoes', 'lab', 'sync', 'importar', 'historico', 'auditoria', 'agents'];
+const TABS = ['dashboard', 'previsoes', 'lab', 'ia', 'sync', 'importar', 'historico', 'auditoria', 'agents'];
 let abaAtual = 'dashboard';
 let chartSessoes = null, chartDigitos = null, chartSoma = null, chartBacktest = null;
 let alvoDt = null;
@@ -349,6 +476,7 @@ function switchTab(tabId) {
   if (tabId === 'dashboard') carregarDashboard();
   if (tabId === 'previsoes') carregarPrevisoes();
   if (tabId === 'lab') prepararLab();
+  if (tabId === 'ia') carregarAbaIA();
   if (tabId === 'historico') carregarHistorico();
   if (tabId === 'sync') carregarStatusSync();
   if (tabId === 'auditoria') carregarAuditoria();
@@ -481,7 +609,9 @@ const VEREDITO_TEXTO = {
   PIOR_QUE_ALEATORIO_95: 'pior que o aleatório (p<0,05)',
   SEM_DIFERENCA_SIGNIFICATIVA: 'sem diferença significativa do aleatório',
   BASELINE: 'baseline de comparação',
-  SEM_DADOS: 'sem dados'
+  SEM_DADOS: 'sem dados',
+  IA_VENCEU_ALEATORIO_95: 'a IA venceu o aleatório (p<0,05)',
+  IA_NAO_VENCEU_ALEATORIO_95: 'a IA NÃO venceu o aleatório'
 };
 
 function badgeVeredito(v) {
@@ -712,6 +842,233 @@ function renderBacktest(r) {
     options: { responsive: true, maintainAspectRatio: false,
       plugins: { legend: { labels: { color: '#94a3b8' } } },
       scales: { x: { ticks: { color: '#64748b' }, grid: { color: '#1f2937' } },
+                y: { ticks: { color: '#64748b' }, grid: { color: '#1f2937' }, beginAtZero: true } } }
+  });
+}
+
+// =====================================================================
+// IA EXPERIMENTAL + MONTE CARLO
+// =====================================================================
+let chartMonteCarlo = null;
+let iaPollTimer = null;
+
+const IA_FASES = {
+  iniciando: 'iniciando…',
+  features: 'extraindo features do histórico…',
+  treino: 'treinando modelos (walk-forward por blocos)…',
+  avaliacao: 'avaliando previsões contra o baseline aleatório…',
+  pronto: 'concluído ✓',
+  erro: 'erro'
+};
+
+function mostrarProgressoIa(p) {
+  const box = document.getElementById('ia-progresso');
+  box.classList.remove('hidden');
+  document.getElementById('ia-barra').style.width = Math.round((p.pct || 0) * 100) + '%';
+  document.getElementById('ia-progresso-texto').textContent =
+    `${IA_FASES[p.fase] || p.fase} · ${Math.round((p.pct || 0) * 100)}%`;
+}
+
+function esconderProgressoIa() {
+  document.getElementById('ia-progresso').classList.add('hidden');
+}
+
+async function consultarStatusIa() {
+  const res = await fetch('/api/ia/status');
+  return res.json();
+}
+
+function iniciarPollIa() {
+  if (iaPollTimer) return;
+  iaPollTimer = setInterval(async () => {
+    let s;
+    try { s = await consultarStatusIa(); } catch (e) { return; }
+    if (s.emAndamento) { mostrarProgressoIa(s.progresso || {}); return; }
+    clearInterval(iaPollTimer); iaPollTimer = null;
+    document.getElementById('ia-botao').disabled = false;
+    esconderProgressoIa();
+    const st = document.getElementById('ia-status');
+    if ((s.progresso && s.progresso.fase === 'erro')) {
+      st.innerHTML = `<span class="text-rose-400">erro: ${s.progresso.erro || 'desconhecido'}</span>`;
+    } else if (s.relatorio) {
+      renderIaRelatorio(s.relatorio);
+      st.textContent = `Concluído ✓ (${s.relatorio.nAvaliacoes} avaliações).`;
+    }
+  }, 2000);
+}
+
+async function carregarAbaIA() {
+  const st = document.getElementById('ia-status');
+  try {
+    const s = await consultarStatusIa();
+    if (s.emAndamento) {
+      document.getElementById('ia-botao').disabled = true;
+      mostrarProgressoIa(s.progresso || {});
+      st.textContent = 'Treino em andamento…';
+      iniciarPollIa();
+      return;
+    }
+    if (s.relatorio) {
+      renderIaRelatorio(s.relatorio);
+      st.textContent = `Último treino: ${fmtData(s.relatorio.executadoEm)} · ${s.relatorio.nAvaliacoes} avaliações`;
+    } else {
+      st.textContent = 'Nunca treinado — clique em "Treinar modelos agora".';
+    }
+  } catch (e) {
+    st.innerHTML = `<span class="text-rose-400">${e.message}</span>`;
+  }
+}
+
+async function treinarIaUI() {
+  const botao = document.getElementById('ia-botao');
+  const st = document.getElementById('ia-status');
+  botao.disabled = true;
+  document.getElementById('ia-resultado').classList.add('hidden');
+  document.getElementById('ia-veredito').classList.add('hidden');
+  st.textContent = 'Disparando treino walk-forward…';
+  try {
+    const res = await fetch('/api/ia/treinar', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ minTreino: 1500, blocos: 3 })
+    });
+    const r = await res.json();
+    if (r.erro) { st.innerHTML = `<span class="text-rose-400">${r.erro}</span>`; botao.disabled = false; return; }
+    st.textContent = r.iniciado ? 'Treino rodando em segundo plano…' : 'Já há um treino em andamento.';
+    iniciarPollIa();
+  } catch (e) {
+    st.innerHTML = `<span class="text-rose-400">${e.message}</span>`;
+    botao.disabled = false;
+  }
+}
+
+function renderIaRelatorio(r) {
+  const box = document.getElementById('ia-veredito');
+  const venceu = r.vereditoGeral === 'IA_VENCEU_ALEATORIO_95';
+  box.className = 'p-4 rounded-xl text-xs border ' + (venceu
+    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+    : 'bg-amber-500/10 border-amber-500/30 text-amber-300');
+  box.innerHTML = venceu
+    ? `<b>⚠️ Descoberta estatística:</b> ao menos um modelo de IA superou o baseline aleatório com p&lt;0,05 em ${r.nAvaliacoes} avaliações (período ${r.periodo.de} → ${r.periodo.ate}). Isso <b>não é mágica</b>: é motivo para investigar enviesamento na fonte dos resultados. Repita o treino com outra semente antes de comemorar.`
+    : `<b>Resultado honesto:</b> nenhum modelo de IA venceu o baseline aleatório com significância estatística em ${r.nAvaliacoes} avaliações (período ${r.periodo.de} → ${r.periodo.ate}). Isso é o esperado quando os sorteios são aleatórios (χ² p=0,094) — a IA não inventa padrão que não existe. Os números crus estão na tabela, sem maquiagem.`;
+
+  document.getElementById('ia-periodo').innerHTML =
+    `Período avaliado: <b class="text-slate-200">${r.periodo.de} → ${r.periodo.ate}</b> · ` +
+    `${r.nAvaliacoes} avaliações · ${r.blocos.length} blocos walk-forward · treino máximo ${r.config.maxTreino} sorteios · ` +
+    `${r.config.features} features · épocas ${r.config.epocasLogistica}/${r.config.epocasMlp} · semente ${r.config.semente} · ` +
+    `esperado teórico do aleatório: <b class="text-slate-200">${fmtPct(r.esperadoTeorico.algumPremio, 3)}</b> ≥1 prêmio · ` +
+    `treino em ${(r.tempoMs / 1000).toFixed(1)}s`;
+
+  document.getElementById('tabela-ia').innerHTML = r.modelos.map(m => {
+    const c = m.comparacaoAoAleatorio;
+    const linha = m.id === 'aleatorio' ? 'bg-slate-800/40' : '';
+    return `<tr class="border-b border-slate-800/60 ${linha}">
+      <td class="p-2 text-slate-200 font-bold">${m.nome}</td>
+      <td class="p-2 text-right text-slate-400">${m.n}</td>
+      <td class="p-2 text-right text-slate-300">${m.acertosAlgum}</td>
+      <td class="p-2 text-right text-cyan-300">${fmtPct(m.taxaAlgum)} <span class="text-slate-500">(${m.icAlgum ? fmtPct(m.icAlgum[0]) + '–' + fmtPct(m.icAlgum[1]) : '—'})</span></td>
+      <td class="p-2 text-right ${c.lift > 1 ? 'text-emerald-400' : 'text-slate-400'}">${c.lift != null ? c.lift.toFixed(2) + 'x' : '—'}</td>
+      <td class="p-2 text-right text-slate-400">${c.pValor != null ? c.pValor.toFixed(3) : '—'}</td>
+      <td class="p-2">${badgeVeredito(c.veredito)}</td>
+    </tr>`;
+  }).join('');
+
+  document.getElementById('tabela-ia-treinos').innerHTML = (r.treinos || []).map(t => {
+    const nome = t.modelo === 'mlp' ? 'MLP' : 'Logística';
+    const corPerda = t.perdaFinal < t.perdaUniforme * 0.9 ? 'text-emerald-400' : 'text-amber-400';
+    return `<tr class="border-b border-slate-800/60">
+      <td class="p-2 text-slate-200">${nome}</td>
+      <td class="p-2 text-right text-slate-400">${t.bloco + 1}</td>
+      <td class="p-2 text-right text-slate-400">${t.amostras}</td>
+      <td class="p-2 text-right text-slate-400">${t.epocas}</td>
+      <td class="p-2 text-right ${corPerda}">${t.perdaFinal} <span class="text-slate-500">(unif. ${t.perdaUniforme})</span></td>
+      <td class="p-2 text-right text-slate-400">${(t.tempoMs / 1000).toFixed(1)}s</td>
+    </tr>`;
+  }).join('');
+
+  document.getElementById('ia-resultado').classList.remove('hidden');
+}
+
+async function rodarMonteCarloUI() {
+  const botao = document.getElementById('mc-botao');
+  const st = document.getElementById('mc-status');
+  const num = id => parseFloat(document.getElementById(id).value);
+  const metaV = document.getElementById('mc-meta').value;
+  const stopV = document.getElementById('mc-stop').value;
+  const banca = num('mc-banca');
+  const body = {
+    banca,
+    aposta: num('mc-aposta'),
+    premio: num('mc-premio'),
+    p: num('mc-p'),
+    sorteios: num('mc-sorteios'),
+    simulacoes: num('mc-simulacoes'),
+    meta: metaV ? parseFloat(metaV) : null,
+    stopLoss: stopV ? banca * (1 - parseFloat(stopV) / 100) : null,
+    semente: 42
+  };
+  botao.disabled = true;
+  st.textContent = 'Simulando carreiras…';
+  document.getElementById('mc-resultado').classList.add('hidden');
+  try {
+    const res = await fetch('/api/montecarlo', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    const r = await res.json();
+    if (r.erro) { st.innerHTML = `<span class="text-rose-400">${r.erro}</span>`; return; }
+    renderMonteCarlo(r);
+    st.textContent = `Concluído: ${r.entradas.simulacoes} carreiras × ${r.entradas.sorteios} sorteios.`;
+  } catch (e) {
+    st.innerHTML = `<span class="text-rose-400">${e.message}</span>`;
+  } finally {
+    botao.disabled = false;
+  }
+}
+
+function renderMonteCarlo(r) {
+  const fmtBRL = v => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  const ev = r.evPorSorteio;
+  const box = document.getElementById('mc-veredito');
+  box.className = 'p-4 rounded-xl text-xs border ' + (ev >= 0
+    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+    : 'bg-rose-500/10 border-rose-500/30 text-rose-300');
+  box.innerHTML = ev >= 0
+    ? `<b>EV por sorteio: ${fmtBRL(ev)}</b> (positivo com os parâmetros informados — payout esperado de ${fmtPct(r.payout, 1)} por real apostado). Kelly recomenda apostar ${fmtPct(r.kelly.fração, 3)} da banca por sorteio. <b>Confirme os valores de prêmio no regulamento oficial</b> — EV positivo em simulação só vale se o prêmio real for esse mesmo.`
+    : `<b>EV por sorteio: ${fmtBRL(ev)} (negativo).</b> A casa tem vantagem de ${fmtBRL(Math.abs(ev))} por sorteio — payout esperado ${fmtPct(r.payout, 1)} por real apostado. Kelly recomenda <b>não apostar</b> (fração 0). Nenhum tamanho de banca muda isso no longo prazo: a perda esperada cresce linearmente com o número de sorteios.`;
+
+  const res = r.resultados;
+  const cards = [
+    ['EV por sorteio', fmtBRL(ev), ev >= 0 ? 'text-emerald-400' : 'text-rose-400'],
+    ['Banca final média', fmtBRL(res.bancaFinalMedia), 'text-cyan-400'],
+    ['Mediana', fmtBRL(res.bancaFinalMediana), 'text-cyan-400'],
+    ['Faixa P5–P95', `${fmtBRL(res.p5)} – ${fmtBRL(res.p95)}`, 'text-slate-200'],
+    ['Prob. de lucro', fmtPct(res.probLucro, 1), 'text-slate-200'],
+    ['Prob. de meta', r.entradas.meta != null ? fmtPct(res.probMeta, 1) : '—', 'text-slate-200'],
+    ['Prob. de stop-loss', r.entradas.stopLoss != null ? fmtPct(res.probFalir, 1) : '—', 'text-rose-300'],
+    ['Kelly (fração ótima)', r.kelly.fração > 0 ? fmtPct(r.kelly.fração, 3) : '0% (não apostar)', 'text-amber-300']
+  ];
+  document.getElementById('mc-cards').innerHTML = cards.map(([l, v, cor]) => `
+    <div class="bg-dark-800 border border-slate-800 p-4 rounded-xl">
+      <p class="text-[10px] text-slate-400 uppercase tracking-wider">${l}</p>
+      <p class="text-sm font-bold ${cor} mt-1 mono">${v}</p>
+    </div>`).join('');
+
+  document.getElementById('mc-resultado').classList.remove('hidden');
+
+  const ctx = document.getElementById('chartMonteCarlo').getContext('2d');
+  if (chartMonteCarlo) chartMonteCarlo.destroy();
+  chartMonteCarlo = new Chart(ctx, {
+    type: 'bar',
+    data: {
+      labels: r.histograma.map(f => `${Math.round(f.de)}–${Math.round(f.ate)}`),
+      datasets: [{
+        label: 'Carreiras',
+        data: r.histograma.map(f => f.n),
+        backgroundColor: 'rgba(245,158,11,0.55)', borderColor: '#f59e0b', borderWidth: 1
+      }]
+    },
+    options: { responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { labels: { color: '#94a3b8' } } },
+      scales: { x: { ticks: { color: '#64748b', maxRotation: 60, minRotation: 45 }, grid: { color: '#1f2937' } },
                 y: { ticks: { color: '#64748b' }, grid: { color: '#1f2937' }, beginAtZero: true } } }
   });
 }

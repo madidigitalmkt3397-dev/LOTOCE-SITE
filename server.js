@@ -12,6 +12,8 @@ const { resumoAnalise } = require('./lib/analise.js');
 const { rodarBacktestComCache } = require('./lib/backtest.js');
 const { montarResposta, avaliarPrevisoes } = require('./lib/previsoes.js');
 const { MOTORES } = require('./lib/motores.js');
+const { avaliarIA } = require('./lib/ia.js');
+const { simularMonteCarlo } = require('./lib/montecarlo.js');
 
 const app = express();
 app.use(express.json({ limit: '5mb' }));
@@ -509,6 +511,100 @@ app.post('/api/analysis/backtest', async (req, res) => {
 // Lista oficial de motores (fonte única para a UI)
 app.get('/api/analysis/motores', (req, res) => {
   res.json(MOTORES.map(m => ({ id: m.id, nome: m.nome, desc: m.desc })));
+});
+
+// ---------------------------------------------------------------------
+// LABORATÓRIO DE IA (experimental) — treino walk-forward em background.
+// O POST dispara; o GET /api/ia/status acompanha progresso e devolve o
+// último relatório (cache em memória; persistido em backtest_runs para
+// sobreviver a cold start do Render).
+// ---------------------------------------------------------------------
+let iaEmAndamento = false;
+let iaProgresso = { fase: 'idle', pct: 0 };
+let ultimoIARelatorio = null;
+
+app.post('/api/ia/treinar', async (req, res) => {
+  if (iaEmAndamento) return res.json({ iniciado: false, motivo: 'ja_em_andamento' });
+  const { minTreino = 1500, blocos = 3 } = req.body || {};
+  iaEmAndamento = true;
+  iaProgresso = { fase: 'iniciando', pct: 0, iniciadoEm: new Date().toISOString() };
+  res.json({ iniciado: true });
+
+  (async () => {
+    try {
+      const serie = await carregarSerie(pool, {});
+      const relatorio = await avaliarIA(serie, {
+        minTreino, blocos, semente: 42,
+        aoProgresso: (fase, pct) => {
+          iaProgresso = { fase, pct: Math.round(pct * 100) / 100, iniciadoEm: iaProgresso.iniciadoEm };
+        }
+      });
+      if (relatorio.erro) {
+        iaProgresso = { fase: 'erro', pct: 0, erro: relatorio.erro };
+        return;
+      }
+      // persiste (mesmo padrão do backtest): uma linha por execução do lab
+      const modelo = await pool.query(
+        `INSERT INTO models (name, version, parameters_json)
+         VALUES ('ia_lab', 'v1', $1)
+         ON CONFLICT (name, version) DO UPDATE SET parameters_json = EXCLUDED.parameters_json
+         RETURNING id`,
+        [JSON.stringify(relatorio.config)]
+      );
+      await pool.query(
+        `INSERT INTO backtest_runs (model_id, started_at, finished_at, params_json, results_json)
+         VALUES ($1, now(), now(), $2, $3)`,
+        [modelo.rows[0].id, JSON.stringify(relatorio.config), JSON.stringify(relatorio)]
+      );
+      await registrarAuditoria('IA_TREINO', {
+        veredito: relatorio.vereditoGeral,
+        nAvaliacoes: relatorio.nAvaliacoes,
+        periodo: relatorio.periodo,
+        tempoMs: relatorio.tempoMs
+      });
+      ultimoIARelatorio = relatorio;
+      iaProgresso = { fase: 'pronto', pct: 1, terminadoEm: new Date().toISOString() };
+    } catch (e) {
+      await registrarAuditoria('IA_TREINO', { erro: e.message }).catch(() => {});
+      iaProgresso = { fase: 'erro', pct: 0, erro: e.message };
+    } finally {
+      iaEmAndamento = false;
+    }
+  })();
+});
+
+app.get('/api/ia/status', async (req, res) => {
+  try {
+    let relatorio = ultimoIARelatorio;
+    if (!relatorio) {
+      const { rows } = await pool.query(
+        `SELECT br.results_json FROM backtest_runs br
+         JOIN models m ON m.id = br.model_id
+         WHERE m.name = 'ia_lab' ORDER BY br.id DESC LIMIT 1`
+      );
+      if (rows[0] && rows[0].results_json) {
+        relatorio = typeof rows[0].results_json === 'string'
+          ? JSON.parse(rows[0].results_json)
+          : rows[0].results_json;
+      }
+    }
+    res.json({ emAndamento: iaEmAndamento, progresso: iaProgresso, relatorio: relatorio || null });
+  } catch (e) {
+    res.status(500).json({ erro: 'Falha ao ler o status do laboratório.', detalhe: e.message });
+  }
+});
+
+// ---------------------------------------------------------------------
+// MONTE CARLO DE BANCA — simulação síncrona (rápida, ≤1s)
+// ---------------------------------------------------------------------
+app.post('/api/montecarlo', (req, res) => {
+  try {
+    const r = simularMonteCarlo(req.body || {});
+    if (r.erro) return res.status(400).json(r);
+    res.json(r);
+  } catch (e) {
+    res.status(500).json({ erro: 'Falha na simulação de Monte Carlo.', detalhe: e.message });
+  }
 });
 
 // ---------------------------------------------------------------------

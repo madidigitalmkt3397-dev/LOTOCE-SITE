@@ -99,13 +99,57 @@ página sem parâmetros (sempre a mais recente) com `pg=1` e resolve um offset
 cacheado — funciona nos dois esquemas, com teste de regressão em
 `test/paginacao.test.js`.
 
+## Fase 5: Laboratório de IA Experimental + Monte Carlo de Banca
+
+Duas ferramentas que respondem perguntas diferentes — nenhuma delas "prevê
+número" (regra do projeto: nada de promessa de acerto em loteria).
+
+### Laboratório de IA (`lib/ia.js`)
+
+Treina **modelos de verdade** em JS puro (sem dependências): regressão
+logística (softmax) e MLP de 1 hidden layer (tanh), ambos com backprop +
+Adam e semente reproduzível, sobre **111 features** de histórico por posição
+(frequências em janelas 30/100/300, atraso, transições, sessão/dia da semana
+— agenda conhecida antecipadamente, sem vazamento).
+
+Protocolo **walk-forward por blocos** (anti-vazamento com teste automatizado):
+cada bloco de teste é prevido por modelos treinados **exclusivamente** com
+sorteios anteriores ao bloco. Cada modelo é comparado contra o **baseline
+aleatório semeado** com IC95 (Wilson) e p-valor (duas proporções) — e o
+relatório publica **o veredito que sair**, mesmo que a IA perca. A hipótese
+dos dados (χ² p=0,094 = ruído uniforme) é de empate; se um dia aparecer
+p<0,05, isso é suspeita de enviesamento da fonte para investigar, não mágica.
+
+- `POST /api/ia/treinar` — dispara o treino em background (progresso via status)
+- `GET /api/ia/status` — progresso + último relatório (persistido em `backtest_runs`, sobrevive a cold start)
+- Perda de treino é reportada **junto** com a taxa futura: perda baixa com
+  taxa empilhada = overfitting no passado (é o esperado quando não há padrão).
+
+### Monte Carlo de Banca (`lib/montecarlo.js`)
+
+Gestão de risco estilo *advantage player*: com probabilidade real de acerto,
+prêmio e banca informados, simula milhares de carreiras e mostra **EV por
+sorteio**, probabilidade de lucro/meta/stop-loss, distribuição da banca final
+e a fração **Kelly** (fórmula verificada por teste: só recomenda apostar quando
+o EV é positivo). Semente fixa = mesma simulação sempre reproduzível.
+
+- `POST /api/montecarlo` — simulação síncrona (≤1s) com validação de parâmetros
+
+### Endpoints da Fase 5
+
+| Método | Rota | O que faz |
+|---|---|---|
+| POST | `/api/ia/treinar` | treina logística + MLP walk-forward em background |
+| GET | `/api/ia/status` | progresso do treino + último relatório honesto |
+| POST | `/api/montecarlo` | simula carreiras de banca (Kelly, EV, meta, stop-loss) |
+
 ## Rodando
 
 ```bash
 npm install
 cp .env.example .env          # cole o DATABASE_URL do Neon/Supabase
 npm run migrate               # aplica schema.sql (idempotente)
-npm test                      # 50 testes (parser, coletor, motores, backtest, paginação)
+npm test                      # 65 testes (parser, coletor, motores, backtest, paginação, IA, Monte Carlo)
 npm start                     # servidor em http://localhost:3000
 npm run backtest -- 10 500 1  # backtest walk-forward via CLI (topK janela passo)
 ```
@@ -145,6 +189,8 @@ lib/analise.js             χ², dígitos, soma, atrasos, centenas, repetição
 lib/motores.js             5 motores (frequência, atraso, markov, combinado, aleatório)
 lib/backtest.js            Walk-forward, Wilson, teste de duas proporções, cache
 lib/previsoes.js           Agenda oficial, congelamento e avaliação de previsões
+lib/ia.js                  Lab de IA: features, logística/MLP (Adam), walk-forward por blocos
+lib/montecarlo.js          Monte Carlo de banca: Kelly, EV, meta/stop-loss, semente fixa
 scripts/migrate.js         Aplica o schema
 scripts/syncOficial.js     Backfill do histórico oficial
 scripts/backtestCli.js     Backtest via linha de comando
@@ -152,14 +198,19 @@ scripts/backup.js          Exporta JSON
 test/fase0.test.js         19 testes (parser, sessões, coletor com fixture real)
 test/fase4.test.js         22 testes (motores, backtest, previsões, anti-vazamento temporal)
 test/paginacao.test.js      9 testes (detecção de índice da fonte)
+test/ia.test.js            15 testes (anti-vazamento das features, sanidade dos modelos, walk-forward, Monte Carlo/Kelly)
 test/fixtures/…            Página 104 real da fonte oficial
-public/index.html          UI: Dashboard, Previsões, Laboratório, Sincronizar, Histórico, Auditoria, Roadmap
+public/index.html          UI: Dashboard, Previsões, Laboratório, IA & Monte Carlo, Sincronizar, Histórico, Auditoria, Roadmap
 render.yaml                Deploy gratuito no Render
 ```
 
 ## O que NÃO está aqui (ainda)
 
-ML, Monte Carlo e Bayes continuam como Fases futuras — só entram quando
-existirem **de verdade**, com benchmark contra aleatório puro. O que já existe
-(Fase 4) mostra o veredito do backtest como ele é: nos dados oficiais, nenhum
-motor supera o baseline aleatório com significância estatística.
+ML e Monte Carlo **existem** (Fase 5) — mas como instrumentos de medição, não
+como promessa: o Laboratório de IA publica o veredito contra o baseline
+aleatório (nos dados atuais: esperado empate, χ² p=0,094) e o Monte Carlo
+mostra o EV em reais (que, com os parâmetros reais, é o que é — nenhuma
+simulação transforma EV negativo em lucro). Continuam pendentes: **Bayes**
+(só com benchmark real) e a decisão humana sobre as **eras antigas**
+(1.941 blocos de 2018–2021 aguardando mapeamento de sessão — ver
+`scripts/fronteirasEras.js`).
