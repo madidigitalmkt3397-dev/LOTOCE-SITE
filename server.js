@@ -10,9 +10,9 @@ const { gerarPrevisualizacao, validarMilhar, classificarSessao, SESSOES_OFICIAIS
 const { carregarSerie } = require('./lib/serie.js');
 const { resumoAnalise } = require('./lib/analise.js');
 const { rodarBacktestComCache } = require('./lib/backtest.js');
-const { montarResposta, avaliarPrevisoes } = require('./lib/previsoes.js');
+const { montarResposta, avaliarPrevisoes, carregarPesosFinais } = require('./lib/previsoes.js');
 const { MOTORES } = require('./lib/motores.js');
-const { avaliarIA } = require('./lib/ia.js');
+const { avaliarIA, treinarFinal, justificarTendencia, tendenciasDo1oPremio } = require('./lib/ia.js');
 const { simularMonteCarlo } = require('./lib/montecarlo.js');
 
 const app = express();
@@ -543,6 +543,37 @@ app.post('/api/ia/treinar', async (req, res) => {
         iaProgresso = { fase: 'erro', pct: 0, erro: relatorio.erro };
         return;
       }
+
+      // --- modelo final para as previsões (6º motor): janela recente de
+      // todos os dados, mesmo protocolo do walk-forward. Falha aqui não
+      // derruba o relatório do laboratório.
+      try {
+        iaProgresso = { fase: 'modelo_final', pct: 0, iniciadoEm: iaProgresso.iniciadoEm };
+        const fin = await treinarFinal(serie, {
+          maxTreino: 3000, semente: 42,
+          aoProgresso: (fase, pct) => {
+            iaProgresso = { fase, pct: Math.round(pct * 100) / 100, iniciadoEm: iaProgresso.iniciadoEm };
+          }
+        });
+        if (fin.erro) {
+          relatorio.modeloFinal = { erro: fin.erro };
+        } else {
+          await pool.query(
+            `INSERT INTO models (name, version, parameters_json)
+             VALUES ('ia_final', 'v1', $1)
+             ON CONFLICT (name, version) DO UPDATE SET parameters_json = EXCLUDED.parameters_json`,
+            [JSON.stringify(fin.pesos)]
+          );
+          relatorio.modeloFinal = {
+            treinadoEm: fin.pesos.treinadoEm, periodo: fin.pesos.periodo,
+            nSorteios: fin.pesos.nSorteios, maxTreino: fin.pesos.maxTreino,
+            tempoMs: fin.tempoMs
+          };
+        }
+      } catch (eFinal) {
+        relatorio.modeloFinal = { erro: eFinal.message };
+      }
+
       // persiste (mesmo padrão do backtest): uma linha por execução do lab
       const modelo = await pool.query(
         `INSERT INTO models (name, version, parameters_json)
@@ -617,6 +648,60 @@ app.get('/api/predictions', async (req, res) => {
     res.json(resposta);
   } catch (e) {
     res.status(500).json({ erro: 'Falha ao montar as previsões.', detalhe: e.message });
+  }
+});
+
+// ---------------------------------------------------------------------
+// MODO 1º PRÊMIO (botão da UI) — 10 oportunidades para o 1º prêmio.
+// O mesmo motor `tendencia` das Previsões, congelado antes do sorteio
+// (hash + corte, auditável em prediction_runs). A resposta traz o "porquê"
+// de cada milhar — momentum e atraso do 1º prêmio — e as tendências
+// detectadas, em vez de um padrão formal pronto. O selo é a linha
+// `ia_tendencia` do walk-forward: veredito real, mesmo que seja empate.
+// ---------------------------------------------------------------------
+app.get('/api/premio1', async (req, res) => {
+  try {
+    // a série é lida UMA vez e reaproveitada na congelamento e na
+    // justificativa (cada leitura inteira custa ~2,7 s no Neon)
+    const serie = await carregarSerie(pool);
+    const resposta = await montarResposta(pool, { topK: 10, janela: 500, serie });
+    if (resposta.proxima.erro) {
+      return res.status(400).json({ erro: resposta.proxima.erro });
+    }
+
+    const run = resposta.proxima.modelos.find(m => m.id === 'tendencia');
+    if (!run) {
+      return res.json({
+        disponivel: false,
+        alvo: resposta.proxima.alvo,
+        motivo: 'O modelo final da IA ainda não foi treinado — abra a aba "IA & Monte Carlo" e clique em "Treinar modelos agora". Sem pesos não há 7º motor, e nada é inventado.'
+      });
+    }
+
+    const pesos = await carregarPesosFinais(pool);
+    const alvo = resposta.proxima.alvo;
+    const numeros = (run.itens || []).map(i => i.numero);
+
+    const justificativa = (pesos && numeros.length)
+      ? justificarTendencia(pesos, serie, numeros, { alvo }) : [];
+    const tendencias = (pesos && serie.length) ? tendenciasDo1oPremio(serie) : [];
+
+    res.json({
+      disponivel: true,
+      alvo,
+      dadosAte: resposta.dadosAte,
+      congelado: { runId: run.runId, geradoEm: run.geradoEm },
+      backtest: run.backtest,
+      itens: justificativa.length
+        ? justificativa
+        : numeros.map(numero => ({ numero, digitos: [] })),
+      tendencias
+    });
+  } catch (e) {
+    res.status(500).json({
+      erro: 'Falha ao montar as oportunidades do 1º prêmio.',
+      detalhe: e.message
+    });
   }
 });
 

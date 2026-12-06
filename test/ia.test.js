@@ -11,7 +11,10 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const {
-  avaliarIA, gerarFeatures, preverTopK,
+  avaliarIA, gerarFeatures, preverTopK, treinarFinal, preverIA,
+  preverTendencia, justificarTendencia, tendenciasDo1oPremio,
+  prefixosPrimeiroPremio, momentumEm, pesosDaTendencia, aplicarTendencia,
+  atrasoDoDigito, pesosValidos,
   novoLogistica, novoMLP, probsLogistica, probsMLP, treinarPosicao, F
 } = require('../lib/ia.js');
 const { simularMonteCarlo, kelly, mulberry32 } = require('../lib/montecarlo.js');
@@ -168,12 +171,13 @@ test('avaliarIA: relatório completo, sem vazamento e veredito válido', async (
   });
   assert.ok(!rep.erro, rep.erro);
   assert.equal(rep.nAvaliacoes, 400, 'avaliações = sorteios após minTreino');
-  assert.equal(rep.modelos.length, 3, '2 modelos de IA + baseline');
+  assert.equal(rep.modelos.length, 5, '4 modelos de IA (logística, MLP, ensemble, tendência) + baseline');
   assert.equal(rep.blocos.length, 2);
 
   // anti-vazamento: treino termina exatamente onde o bloco começa
   for (const b of rep.blocos) assert.equal(b.treinoAte, b.de, 'treino não pode incluir o bloco');
-  // estrutura de treinos: blocos × modelos × posições
+  // estrutura de treinos: blocos × modelos treinados × posições
+  // (ensemble e tendência não treinam — derivam do ensemble)
   assert.equal(rep.treinos.length, 2 * 2 * 4);
   for (const t of rep.treinos) {
     assert.ok(Number.isFinite(t.perdaFinal), 'perdaFinal finita');
@@ -181,7 +185,15 @@ test('avaliarIA: relatório completo, sem vazamento e veredito válido', async (
   }
   const vereditos = new Set(['SEM_DIFERENCA_SIGNIFICATIVA', 'SUPERA_ALEATORIO_95', 'PIOR_QUE_ALEATORIO_95', 'SEM_DADOS']);
   const ia = rep.modelos.filter(m => m.id.startsWith('ia_'));
-  assert.equal(ia.length, 2, 'exatamente 2 modelos de IA no relatório');
+  assert.equal(ia.length, 4, 'exatamente 4 modelos de IA no relatório (inclui ensemble e tendência)');
+  const ens = rep.modelos.find(m => m.id === 'ia_ensemble');
+  assert.ok(ens, 'linha do ensemble presente (é ela que vira o 6º motor)');
+  assert.equal(ens.n, 400);
+  assert.ok(ens.comparacaoAoAleatorio, 'ensemble comparado ao baseline');
+  const tend = rep.modelos.find(m => m.id === 'ia_tendencia');
+  assert.ok(tend, 'linha da tendência presente (é ela que vira o 7º motor)');
+  assert.equal(tend.n, 400);
+  assert.ok(tend.comparacaoAoAleatorio, 'tendência comparada ao baseline');
   const base = rep.modelos.find(m => m.id === 'aleatorio');
   assert.ok(base, 'baseline aleatório presente');
   assert.equal(base.comparacaoAoAleatorio.veredito, 'BASELINE');
@@ -197,6 +209,199 @@ test('avaliarIA: série pequena demais retorna erro, não inventa', async () => 
   const rep = await avaliarIA(serieSintetica(100, 1), { minTreino: 300 });
   assert.ok(rep.erro);
   assert.equal(rep.nAvaliacoes, 0);
+});
+
+// ---------------------------------------------------------------------
+// 4b. Modelo final (6º motor das Previsões)
+// ---------------------------------------------------------------------
+test('treinarFinal: pesos completos e previsão sobrevive ao JSON do banco', async () => {
+  const serie = serieSintetica(400, 31);
+  const fin = await treinarFinal(serie, {
+    maxTreino: 300, epocasLogistica: 4, epocasMlp: 3, hidden: 8, semente: 42
+  });
+  assert.ok(!fin.erro, fin.erro);
+  assert.equal(fin.pesos.logistica.length, 4, '4 posições (logística)');
+  assert.equal(fin.pesos.mlp.length, 4, '4 posições (MLP)');
+  assert.ok(fin.pesos.treinadoEm, 'metadado de treino presente');
+  assert.ok(fin.pesos.periodo.de && fin.pesos.periodo.ate);
+
+  // roundtrip por JSON — é exatamente como fica gravado em models.parameters_json
+  const pesos = JSON.parse(JSON.stringify(fin.pesos));
+  const alvo = { sessao: 'NOITE', dt: new Date(Date.UTC(2024, 0, 1) + 400 * 5 * 3600 * 1000) };
+  const a = preverIA(fin.pesos, serie, { topK: 10, alvo });
+  const b = preverIA(pesos, serie, { topK: 10, alvo });
+  assert.equal(a.length, 10, 'sugere 10 milhares');
+  assert.equal(new Set(a.map(x => x.numero)).size, 10, '10 milhares distintos');
+  for (const x of a) {
+    assert.match(x.numero, /^\d{4}$/, 'milhar de 4 dígitos');
+    assert.ok(x.score > 0 && Number.isFinite(x.score), 'score positivo e finito');
+  }
+  assert.deepEqual(a.map(x => x.numero), b.map(x => x.numero),
+    'serialização por JSON não pode mudar a previsão');
+  for (let i = 1; i < a.length; i++) {
+    assert.ok(a[i - 1].score >= a[i].score, 'scores em ordem decrescente');
+  }
+});
+
+test('preverIA: números do alvo NUNCA influenciam a previsão (só a agenda)', async () => {
+  const serie = serieSintetica(300, 7);
+  const fin = await treinarFinal(serie, {
+    maxTreino: 300, epocasLogistica: 3, epocasMlp: 2, hidden: 6, semente: 5
+  });
+  assert.ok(!fin.erro, fin.erro);
+  const dt = new Date(Date.UTC(2024, 0, 1) + 300 * 5 * 3600 * 1000);
+  const comResultado = preverIA(fin.pesos, serie, { topK: 10, alvo: { sessao: 'MANHA', dt, nums: ['1234', '9999'] } });
+  const soAgenda = preverIA(fin.pesos, serie, { topK: 10, alvo: { sessao: 'MANHA', dt } });
+  assert.deepEqual(comResultado, soAgenda,
+    'o "resultado" do alvo não pode vazar para a previsão');
+  // determinística: mesma entrada → mesma saída (previsões auditáveis)
+  const repetida = preverIA(fin.pesos, serie, { topK: 10, alvo: { sessao: 'MANHA', dt } });
+  assert.deepEqual(soAgenda, repetida);
+});
+
+test('preverIA: sem pesos válidos retorna vazio (nunca inventa número)', () => {
+  const serie = serieSintetica(80, 3);
+  assert.deepEqual(preverIA(null, serie, { alvo: null }), []);
+  assert.deepEqual(preverIA({}, serie, { alvo: null }), []);
+  assert.deepEqual(preverIA({ logistica: [], mlp: [] }, serie, { alvo: null }), []);
+});
+
+// ---------------------------------------------------------------------
+// 4c. 7º MOTOR — Tendência do 1º Prêmio
+// ---------------------------------------------------------------------
+function sorteio(id, primeiro) {
+  const nums = Array.from({ length: 10 }, () => '0000');
+  nums[0] = primeiro;
+  return { id, data: '2026-01-01', sessao: 'MANHA',
+           dt: new Date(Date.UTC(2026, 0, id)), nums };
+}
+
+test('prefixosPrimeiroPremio: conta apenas sorteios ANTERIORES a t', () => {
+  const serie = [sorteio(1, '1234'), sorteio(2, '5678'), sorteio(3, '1234')];
+  const pref = prefixosPrimeiroPremio(serie);
+  // dígito 1 na posição 0 saiu nos sorteios 0 e 2 (índices 0 e 2)
+  assert.equal(pref[0 * 40 + 1], 0, 't=0: nenhum sorteio anterior');
+  assert.equal(pref[1 * 40 + 1], 1, 't=1: só o sorteio 0');
+  assert.equal(pref[2 * 40 + 1], 1, 't=2: sorteio 1 foi 5, não conta');
+  assert.equal(pref[3 * 40 + 1], 2, 't=3: sorteios 0 e 2');
+  assert.equal(pref[3 * 40 + 0 * 10 + 5], 1, 'dígito 5 na posição 0 saiu 1 vez');
+});
+
+test('momentumEm: não muda se o futuro mudar (só história < t)', () => {
+  const base = serieSintetica(200, 11);
+  const alterada = base.map((d, i) =>
+    i >= 100 ? { ...d, nums: d.nums.map(() => '9999') } : d);
+
+  const pb = prefixosPrimeiroPremio(base);
+  const pa = prefixosPrimeiroPremio(alterada);
+
+  // em t=100 as duas séries são idênticas em0..99 → mesmo momentum
+  assert.deepEqual(Array.from(momentumEm(pb, 100)), Array.from(momentumEm(pa, 100)),
+    'momentum em t não pode enxergar sorteios >= t');
+  // em t=200 o futuro já virou passado → agora difere
+  assert.notDeepEqual(Array.from(momentumEm(pb, 200)), Array.from(momentumEm(pa, 200)));
+});
+
+test('pesosDaTendencia/aplicarTendencia: tilt limitado e posições normalizadas', () => {
+  const probs = [0, 1, 2, 3].map(() => { const a = new Float32Array(10); a.fill(0.1); return a; });
+  const mom = new Float32Array(40);
+  mom[0] = 0.5;    // subindo forte → peso no teto
+  mom[1] = -0.5;   // caindo forte → peso no piso
+  const w = pesosDaTendencia(mom);
+  for (let i = 0; i < 40; i++) {
+    assert.ok(w[i] >= 0.4 && w[i] <= 2.5, `peso ${w[i]} dentro de [piso, teto]`);
+  }
+  const out = aplicarTendencia(probs, w);
+  for (let p = 0; p < 4; p++) {
+    const soma = Array.from(out[p]).reduce((a, b) => a + b, 0);
+    assert.ok(Math.abs(soma - 1) < 1e-5, `posição ${p} soma 1 (veio ${soma})`);
+  }
+  assert.ok(out[0][0] > out[0][1], 'momentum positivo puxa o dígito para cima');
+});
+
+test('atrasoDoDigito: conta sorteios desde a última saída, sem incluir t', () => {
+  const serie = [sorteio(1, '1234'), sorteio(2, '5678'), sorteio(3, '1234')];
+  assert.equal(atrasoDoDigito(serie, 3, 0, 1), 1, 'saiu no sorteio imediatamente anterior');
+  assert.equal(atrasoDoDigito(serie, 3, 0, 5), 2, 'saiu 2 sorteios atrás');
+  assert.equal(atrasoDoDigito(serie, 2, 0, 1), 2, 'em t=2 só olha 0 e 1');
+  assert.equal(atrasoDoDigito(serie, 3, 0, 9), null, 'nunca saiu → null, não chute');
+});
+
+test('preverTendencia: 10 milhares distintos, determinístico e justificados', async () => {
+  const serie = serieSintetica(400, 13);
+  const fin = await treinarFinal(serie, {
+    maxTreino: 400, epocasLogistica: 3, epocasMlp: 2, hidden: 6, semente: 9
+  });
+  assert.ok(!fin.erro, fin.erro);
+  const alvo = { sessao: 'NOITE', dt: new Date(Date.UTC(2024, 0, 1) + 400 * 5 * 3600 * 1000) };
+  const a = preverTendencia(fin.pesos, serie, { topK: 10, alvo });
+  const b = preverTendencia(fin.pesos, serie, { topK: 10, alvo });
+  assert.equal(a.length, 10, '10 oportunidades');
+  assert.equal(new Set(a.map(x => x.numero)).size, 10, '10 milhares distintos');
+  assert.deepEqual(a, b, 'determinístico (previsão auditável)');
+  for (const x of a) {
+    assert.match(x.numero, /^\d{4}$/, 'milhar de 4 dígitos');
+    assert.ok(x.score > 0 && Number.isFinite(x.score), 'score positivo e finito');
+    assert.equal(x.digitos.length, 4, 'justifica as 4 posições');
+    for (const dg of x.digitos) {
+      assert.ok(Number.isFinite(dg.momentum), 'momentum finito');
+      assert.ok(Number.isFinite(dg.pIA) && dg.pIA > 0, 'probabilidade da rede > 0');
+      assert.ok(dg.atraso === null || dg.atraso >= 1, 'atraso válido');
+    }
+  }
+  for (let i = 1; i < a.length; i++) {
+    assert.ok(a[i - 1].score >= a[i].score, 'ordenado por score decrescente');
+  }
+});
+
+test('preverTendencia: números do alvo NUNCA influenciam (só a agenda)', async () => {
+  const serie = serieSintetica(300, 7);
+  const fin = await treinarFinal(serie, {
+    maxTreino: 300, epocasLogistica: 3, epocasMlp: 2, hidden: 6, semente: 5
+  });
+  assert.ok(!fin.erro, fin.erro);
+  const dt = new Date(Date.UTC(2024, 0, 1) + 300 * 5 * 3600 * 1000);
+  const comResultado = preverTendencia(fin.pesos, serie, { topK: 10, alvo: { sessao: 'MANHA', dt, nums: ['1234', '9999'] } });
+  const soAgenda = preverTendencia(fin.pesos, serie, { topK: 10, alvo: { sessao: 'MANHA', dt } });
+  assert.deepEqual(comResultado, soAgenda, 'o resultado do alvo não vaza');
+});
+
+test('preverTendencia: sem pesos válidos retorna vazio (nunca inventa número)', () => {
+  const serie = serieSintetica(80, 3);
+  assert.deepEqual(preverTendencia(null, serie, { alvo: null }), []);
+  assert.deepEqual(preverTendencia({}, serie, { alvo: null }), []);
+  assert.deepEqual(preverTendencia({ logistica: [], mlp: [] }, serie, { alvo: null }), []);
+  assert.equal(pesosValidos({ logistica: [1, 2, 3], mlp: [1, 2, 3] }), false);
+  assert.equal(pesosValidos({ logistica: [1, 2, 3, 4], mlp: [1, 2, 3, 4] }), true);
+});
+
+test('justificarTendencia: devolve exatamente os números já congelados', async () => {
+  const serie = serieSintetica(350, 4);
+  const fin = await treinarFinal(serie, {
+    maxTreino: 350, epocasLogistica: 3, epocasMlp: 2, hidden: 6, semente: 2
+  });
+  assert.ok(!fin.erro, fin.erro);
+  const alvo = { sessao: 'TARDE', dt: new Date(Date.UTC(2024, 0, 1)) };
+  const congelados = ['0000', '9999', '1234'];
+  const j = justificarTendencia(fin.pesos, serie, congelados, { alvo });
+  assert.deepEqual(j.map(x => x.numero), congelados,
+    'não re-sorteia: justifica o que foi congelado');
+  for (const x of j) assert.equal(x.digitos.length, 4);
+  assert.deepEqual(justificarTendencia(fin.pesos, serie, [], { alvo }), []);
+  assert.deepEqual(justificarTendencia(null, serie, congelados, { alvo }), []);
+});
+
+test('tendenciasDo1oPremio: 4 posições com dígitos ordenados por momentum', () => {
+  const t = tendenciasDo1oPremio(serieSintetica(400, 5));
+  assert.equal(t.length, 4, 'uma tendência por posição do 1º prêmio');
+  for (const pos of t) {
+    assert.equal(pos.digitos.length, 3, 'top-3 por posição');
+    for (let i = 1; i < pos.digitos.length; i++) {
+      assert.ok(pos.digitos[i - 1].momentum >= pos.digitos[i].momentum,
+        'ordenado por momentum decrescente');
+    }
+    for (const d of pos.digitos) assert.ok(Number.isFinite(d.momentum));
+  }
 });
 
 // ---------------------------------------------------------------------

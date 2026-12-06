@@ -12,7 +12,7 @@ const { rodarBacktest, wilson, testeDuasProporcoes, esperadoTeorico,
         normalCdf } = require('../lib/backtest');
 const { testeChi2, distribuicaoDigitos, topCentenas,
         repeticaoEntreConsecutivos, resumoAnalise } = require('../lib/analise');
-const { proximoSorteio } = require('../lib/previsoes');
+const { proximoSorteio, normalizarBacktest } = require('../lib/previsoes');
 
 // ---------------------------------------------------------------------
 // Fábricas de série sintética (determinística)
@@ -311,4 +311,58 @@ test('resumoAnalise devolve estrutura coerente com período e veredito', () => {
   assert.ok(r.testeUniformidade.pValor > 0 && r.testeUniformidade.pValor <= 1);
   assert.ok(r.milharesDistintos <= 10000);
   assert.equal(r.centenas.length, 5);
+});
+
+// ======================================================================
+// FORMA ÚNICA DO BACKTEST NA RESPOSTA DE PREVISÕES
+// Regressão: o selo da IA vem do Laboratório com campos PLANOS, enquanto
+// os motores clássicos trazem comparacaoAoAleatorio aninhado. Sem a
+// ponte, /api/predictions morria com "Cannot read properties of
+// undefined (reading 'lift')" — a aba Previsões inteira em 500.
+// ======================================================================
+test('normalizarBacktest: forma aninhada (motores clássicos) vira a forma plana', () => {
+  const btClassico = {
+    n: 5000, taxa1o: 0.001, taxaAlgum: 0.009, icAlgum: [0.008, 0.010],
+    comparacaoAoAleatorio: {
+      taxaAleatorio: 0.0096, lift: 0.94, pValor: 0.41, z: -0.8, veredito: 'SEM_DIFERENCA_SIGNIFICATIVA'
+    }
+  };
+  const r = normalizarBacktest(btClassico, 0.0096);
+  assert.equal(r.n, 5000);
+  assert.equal(r.taxaAlgum, 0.009);
+  assert.equal(r.taxaAleatorio, 0.0096);
+  assert.equal(r.lift, 0.94);
+  assert.equal(r.pValor, 0.41);
+  assert.equal(r.veredito, 'SEM_DIFERENCA_SIGNIFICATIVA');
+});
+
+test('normalizarBacktest: selo da IA (campos planos) NÃO lança erro', () => {
+  // é exatamente o objeto que carregarBadgeIA devolve
+  const seloIA = {
+    n: 400, taxa1o: 0.002, taxaAlgum: 0.0079, icAlgum: [0.005, 0.012],
+    taxaAleatorio: 0.0096, lift: 0.825, pValor: 0.41,
+    veredito: 'SEM_DIFERENCA_SIGNIFICATIVA', laboratorio: { de: 'x', ate: 'y' }
+  };
+  const r = normalizarBacktest(seloIA, 0.0101);
+  assert.equal(r.n, 400);
+  assert.equal(r.lift, 0.825, 'lift lido do campo plano');
+  assert.equal(r.pValor, 0.41, 'p-valor lido do campo plano');
+  assert.equal(r.veredito, 'SEM_DIFERENCA_SIGNIFICATIVA');
+  // o baseline do PRÓPIO laboratório (n igual) é o certo para este selo,
+  // não o do backtest clássico passado como fallback
+  assert.equal(r.taxaAleatorio, 0.0096);
+  for (const k of ['n', 'taxa1o', 'taxaAlgum', 'icAlgum', 'taxaAleatorio', 'lift', 'pValor', 'veredito']) {
+    assert.ok(k in r, `campo ${k} presente na forma normalizada`);
+  }
+});
+
+test('normalizarBacktest: null devolve null; campos ausentes viram null, não exceção', () => {
+  assert.equal(normalizarBacktest(null, 0.01), null);
+  assert.equal(normalizarBacktest(undefined), null);
+  const r = normalizarBacktest({ n: 10, comparacaoAoAleatorio: { veredito: 'SEM_DADOS' } }, 0.01);
+  assert.equal(r.n, 10);
+  assert.equal(r.veredito, 'SEM_DADOS');
+  assert.equal(r.lift, null, 'lift ausente vira null (a UI mostra —)');
+  assert.equal(r.pValor, null);
+  assert.equal(r.taxaAleatorio, 0.01, 'fallback passado pelo chamador');
 });

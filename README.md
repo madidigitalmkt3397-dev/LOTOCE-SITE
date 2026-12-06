@@ -88,6 +88,7 @@ node --env-file=.env scripts/fronteirasEras.js   # busca dias com rótulos misto
 | POST | `/api/analysis/backtest` | roda walk-forward (`topK`, `janela`, `passo`, `persistir`) |
 | GET | `/api/analysis/motores` | lista oficial dos motores |
 | GET | `/api/predictions` | previsão congelada do próximo sorteio + histórico avaliado |
+| GET | `/api/premio1` | **Modo 1º Prêmio**: as 10 oportunidades do 7º motor + o "porquê" de cada milhar (momentum/atraso) e as tendências detectadas |
 | POST | `/api/sync/auto` | coleta resultados da fonte em segundo plano (throttle 30 min) e reavalia previsões |
 
 ### Correção de paginação da fonte (21/11/2026)
@@ -101,8 +102,12 @@ cacheado — funciona nos dois esquemas, com teste de regressão em
 
 ## Fase 5: Laboratório de IA Experimental + Monte Carlo de Banca
 
-Duas ferramentas que respondem perguntas diferentes — nenhuma delas "prevê
-número" (regra do projeto: nada de promessa de acerto em loteria).
+Duas ferramentas que respondem perguntas diferentes — nenhuma delas
+**promete** acerto (regra do projeto: nada de promessa em loteria). O
+laboratório tem dois produtos: o **relatório honesto** (mede e publica o
+veredito que sair) e o **modelo final**, que passa a sugerir 10 milhares
+como **6º motor da aba Previsões** — sempre com o selo do backtest real
+impresso no cartão.
 
 ### Laboratório de IA (`lib/ia.js`)
 
@@ -120,10 +125,57 @@ relatório publica **o veredito que sair**, mesmo que a IA perca. A hipótese
 dos dados (χ² p=0,094 = ruído uniforme) é de empate; se um dia aparecer
 p<0,05, isso é suspeita de enviesamento da fonte para investigar, não mágica.
 
-- `POST /api/ia/treinar` — dispara o treino em background (progresso via status)
+A avaliação cobre **quatro linhas**: logística, MLP, o **ensemble**
+(média das probabilidades das duas) e a **Tendência do 1º Prêmio**
+(ensemble + camada de tendência) — as duas últimas viram, respectivamente,
+o 6º e o 7º motor. Depois do walk-forward, o job treina o **modelo final**
+na janela mais recente (maxTreino=3.000, mesmo protocolo medido) e grava os
+pesos em `models(name='ia_final')`; sem pesos gravados, esses motores
+simplesmente não existem (nada é inventado).
+
+- `POST /api/ia/treinar` — dispara o treino em background (progresso via status; inclui a fase `modelo_final`)
 - `GET /api/ia/status` — progresso + último relatório (persistido em `backtest_runs`, sobrevive a cold start)
 - Perda de treino é reportada **junto** com a taxa futura: perda baixa com
   taxa empilhada = overfitting no passado (é o esperado quando não há padrão).
+
+#### 6º motor nas Previsões (`lib/previsoes.js`)
+
+Quando existem pesos em `ia_final`, `gerarPrevisoes` congela (mesmo
+protocolo de hash/cutoff dos clássicos) um run do motor `ia`: features do
+próximo sorteio usam **só** o histórico anterior + agenda do alvo, as duas
+redes votam por média e o top-10 sai ordenado por P(d0)·P(d1)·P(d2)·P(d3).
+O cartão exibe o **selo do walk-forward do ensemble** (n, taxa vs.
+aleatório, IC95, p-valor, veredito) — se o veredito for "não venceu",
+é isso que o usuário lê. O `model_hash` inclui o `treinadoEm`, então
+retreinar gera hash novo (auditável).
+
+#### 7º motor: Modo 1º Prêmio — Tendência (`lib/ia.js` + `lib/previsoes.js`)
+
+Um motor **exclusivamente focado no 1º prêmio** (só `nums[0]` entra nos
+cálculos), acionado pelo botão **🎯 Gerar 10 oportunidades** da aba
+Previsões. Ele **não** segue um padrão formal de jogo — não é markov,
+não é monte carlo, não é soma de posições: a decisão vem das **redes
+treinadas** (que aprendem comportamento, tendência e movimento do
+histórico em 111 features) e uma **camada de tendência** lê o movimento
+do 1º prêmio e gera uma tendência por posição:
+
+- **momentum** = frequência do dígito na janela curta (30) menos a da
+  janela longa (300) — subindo ou caindo;
+- **atraso** = sorteios desde a última saída do dígito naquela posição;
+- o peso `1 + λ·momentum` (λ=5, limitado a `[0,4; 2,5]`) multiplica a
+  probabilidade da rede e re-normaliza cada posição. λ, piso e teto são
+  **constantes fixadas antes de medir** — não foram ajustados para deixar
+  o resultado bonito.
+
+A camada de tendência lê **só históricos < t** (teste automatizado:
+mudar o futuro não muda o momentum de `t`). Os 10 milhares saem
+determinísticos (mesma série + mesmos pesos = mesmos números) e são
+**congelados** com o mesmo protocolo de hash/cutoff dos demais motores.
+O `GET /api/premio1` devolve esses números já congelados **com o "porquê"
+de cada milhar** (probabilidade da rede, momentum e atraso por posição) e
+as tendências detectadas por posição — em vez de um padrão formal pronto.
+O selo é a linha `ia_tendencia` do walk-forward: taxa real de acerto no
+1º prêmio com IC95 contra o baseline, e o veredito que sair.
 
 ### Monte Carlo de Banca (`lib/montecarlo.js`)
 
@@ -149,7 +201,7 @@ o EV é positivo). Semente fixa = mesma simulação sempre reproduzível.
 npm install
 cp .env.example .env          # cole o DATABASE_URL do Neon/Supabase
 npm run migrate               # aplica schema.sql (idempotente)
-npm test                      # 65 testes (parser, coletor, motores, backtest, paginação, IA, Monte Carlo)
+npm test                      # 80 testes (parser, coletor, motores, backtest, paginação, IA, Monte Carlo)
 npm start                     # servidor em http://localhost:3000
 npm run backtest -- 10 500 1  # backtest walk-forward via CLI (topK janela passo)
 ```
@@ -189,16 +241,16 @@ lib/analise.js             χ², dígitos, soma, atrasos, centenas, repetição
 lib/motores.js             5 motores (frequência, atraso, markov, combinado, aleatório)
 lib/backtest.js            Walk-forward, Wilson, teste de duas proporções, cache
 lib/previsoes.js           Agenda oficial, congelamento e avaliação de previsões
-lib/ia.js                  Lab de IA: features, logística/MLP (Adam), walk-forward por blocos
+lib/ia.js                  Lab de IA: features, logística/MLP (Adam), walk-forward por blocos, tendência do 1º prêmio
 lib/montecarlo.js          Monte Carlo de banca: Kelly, EV, meta/stop-loss, semente fixa
 scripts/migrate.js         Aplica o schema
 scripts/syncOficial.js     Backfill do histórico oficial
 scripts/backtestCli.js     Backtest via linha de comando
 scripts/backup.js          Exporta JSON
-test/fase0.test.js         19 testes (parser, sessões, coletor com fixture real)
-test/fase4.test.js         22 testes (motores, backtest, previsões, anti-vazamento temporal)
+test/fase0.test.js         21 testes (parser, sessões, coletor com fixture real)
+test/fase4.test.js         23 testes (motores, backtest, previsões, anti-vazamento temporal)
 test/paginacao.test.js      9 testes (detecção de índice da fonte)
-test/ia.test.js            15 testes (anti-vazamento das features, sanidade dos modelos, walk-forward, Monte Carlo/Kelly)
+test/ia.test.js            27 testes (anti-vazamento das features, sanidade dos modelos, walk-forward, tendência do 1º prêmio, Monte Carlo/Kelly)
 test/fixtures/…            Página 104 real da fonte oficial
 public/index.html          UI: Dashboard, Previsões, Laboratório, IA & Monte Carlo, Sincronizar, Histórico, Auditoria, Roadmap
 render.yaml                Deploy gratuito no Render

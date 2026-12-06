@@ -128,6 +128,25 @@
                 <div class="bg-dark-800 border border-slate-800 p-4 rounded-xl"><p class="text-xs text-slate-400">Carregando previsões…</p></div>
             </div>
 
+            <!-- ============ MODO 1º PRÊMIO (7º motor, orientado a botão) ============ -->
+            <div class="bg-dark-800 border border-emerald-700/40 p-5 rounded-xl space-y-4">
+                <div class="flex flex-wrap items-start justify-between gap-4">
+                    <div class="max-w-2xl">
+                        <h2 class="font-bold text-sm">🎯 Modo 1º Prêmio — 10 oportunidades</h2>
+                        <p class="text-xs text-slate-400 mt-1">
+                            Um motor só seu, <b class="text-emerald-300">100% focado no 1º prêmio</b>. Ele não segue padrão formal
+                            (não é markov, não é monte carlo): a rede <b>aprende</b> comportamento, tendência e movimento do
+                            histórico e a camada de tendência lê o <b>momentum</b> (janela curta vs. longa) e o
+                            <b>atraso</b> de cada dígito do 1º prêmio, e com isso gera 10 milhares.
+                        </p>
+                    </div>
+                    <button id="btn-premio1" onclick="premio1UI()" class="shrink-0 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-4 py-2.5 rounded-lg transition disabled:opacity-50">
+                        🎯 Gerar 10 oportunidades
+                    </button>
+                </div>
+                <div id="premio1-corpo" class="hidden space-y-4"></div>
+            </div>
+
             <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl space-y-3">
                 <div class="flex justify-between items-center">
                     <h2 class="font-bold text-sm">Histórico de previsões avaliadas</h2>
@@ -142,6 +161,8 @@
                         <th class="p-2 text-center">Markov</th>
                         <th class="p-2 text-center">Combinado</th>
                         <th class="p-2 text-center">Aleatório</th>
+                        <th class="p-2 text-center">IA</th>
+                        <th class="p-2 text-center">Tend. 1º</th>
                         <th class="p-2 text-left">Resultado oficial</th>
                     </tr>
                 </thead><tbody id="tabela-historico-previsoes"></tbody></table></div>
@@ -245,6 +266,7 @@
             <div id="ia-veredito" class="hidden"></div>
 
             <div id="ia-resultado" class="hidden space-y-6">
+                <div id="ia-modelo-final" class="hidden"></div>
                 <div class="bg-dark-800 border border-slate-800 p-5 rounded-xl">
                     <h2 class="font-bold text-sm mb-1">Resultado por modelo</h2>
                     <p id="ia-periodo" class="text-xs text-slate-400 mb-3"></p>
@@ -464,6 +486,7 @@ function showToast(msg, ms = 4000) {
 
 function fmtPct(x, d = 2) { return x == null ? '—' : (x * 100).toFixed(d) + '%'; }
 function fmtData(iso) { return iso ? new Date(iso).toLocaleDateString('pt-BR') : '—'; }
+const SESSAO_LABEL = { MANHA: 'Manhã', TARDE: 'Tarde', TARDE_II: 'Tarde II', NOITE: 'Noite' };
 
 function switchTab(tabId) {
   abaAtual = tabId;
@@ -658,11 +681,15 @@ async function carregarPrevisoes() {
     // --- cartões por motor
     el.innerHTML = d.proxima.modelos.map(m => {
       const bt = m.backtest;
+      const teste = bt && bt.lift != null
+        ? ` · lift <b class="text-slate-200">${bt.lift.toFixed(2)}x</b>` +
+          ` · p-valor <b class="text-slate-200">${bt.pValor != null ? bt.pValor.toFixed(3) : '—'}</b>`
+        : '';
       const badge = bt
         ? `<div class="text-[10px] text-slate-400 mt-2 leading-relaxed">
              Backtest walk-forward (${bt.n} avaliações): <b class="text-slate-200">${fmtPct(bt.taxaAlgum)}</b> ≥1 prêmio ·
              aleatório <b class="text-slate-200">${fmtPct(bt.taxaAleatorio)}</b> ·
-             1º prêmio <b class="text-slate-200">${fmtPct(bt.taxa1o)}</b><br>
+             1º prêmio <b class="text-slate-200">${fmtPct(bt.taxa1o)}</b>${teste}<br>
              ${badgeVeredito(bt.veredito)}
            </div>`
         : '<div class="text-[10px] text-slate-500 mt-2">backtest indisponível (dados insuficientes)</div>';
@@ -696,22 +723,30 @@ function renderHistoricoPrevisoes(historico, stats) {
     : 'nenhuma previsão avaliada ainda';
 
   if (!historico.length) {
-    tbody.innerHTML = '<tr><td colspan="7" class="text-slate-500 p-2">Nenhuma previsão avaliada ainda — elas aparecem aqui quando o sorteio-alvo tem resultado oficial coletado.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9" class="text-slate-500 p-2">Nenhuma previsão avaliada ainda — elas aparecem aqui quando o sorteio-alvo tem resultado oficial coletado.</td></tr>';
     return;
   }
 
-  const porData = new Map();
+  const porSorteio = new Map();
   historico.forEach(h => {
-    const chave = (h.alvo && h.alvo.dataAlvo) || new Date(h.alvo.dt).toLocaleDateString('pt-BR');
-    if (!porData.has(chave)) porData.set(chave, {});
-    porData.get(chave)[h.motor] = h;
+    // um "sorteio" = data + sessão = target_event_datetime. Agrupar só pela
+    // data colapsava a Manhã, a Tarde e a Noite do mesmo dia numa única
+    // linha — a última célula sobrescrevia as outras e o resultado oficial
+    // mostrado era o de outra sessão.
+    const chave = (h.alvo && h.alvo.dt) ||
+      `${h.alvo && h.alvo.dataAlvo}|${h.alvo && h.alvo.sessaoAlvo}`;
+    if (!porSorteio.has(chave)) porSorteio.set(chave, {});
+    porSorteio.get(chave)[h.motor] = h;
   });
 
-  const OrDEM = ['frequencia', 'atraso', 'markov', 'combinado', 'aleatorio'];
+  const OrDEM = ['frequencia', 'atraso', 'markov', 'combinado', 'aleatorio', 'ia', 'tendencia'];
   const linhas = [];
-  porData.forEach((porMotor, dataAlvo) => {
+  porSorteio.forEach((porMotor, chave) => {
     const exemplo = Object.values(porMotor)[0];
+    const alvo = (exemplo && exemplo.alvo) || {};
     const alvoNums = exemplo && exemplo.metricas ? exemplo.metricas.alvo : [];
+    const rotulo = `${alvo.dataAlvo || fmtData(alvo.dt)}` +
+      (alvo.sessaoAlvo ? ` · ${SESSAO_LABEL[alvo.sessaoAlvo] || alvo.sessaoAlvo}` : '');
     const celulas = OrDEM.map(id => {
       const h = porMotor[id];
       if (!h) return '<td class="p-2 text-center text-slate-600">—</td>';
@@ -723,12 +758,109 @@ function renderHistoricoPrevisoes(historico, stats) {
       return `<td class="p-2 text-center ${cor}" title="${det}">${hit}${um}</td>`;
     });
     linhas.push(`<tr class="border-b border-slate-800/60">
-      <td class="p-2 text-slate-300">${dataAlvo}</td>
+      <td class="p-2 text-slate-300">${rotulo}</td>
       ${celulas.join('')}
       <td class="p-2 text-slate-400">${alvoNums.slice(0, 10).join(' ')}</td></tr>`);
   });
   tbody.innerHTML = linhas.slice(0, 40).join('') +
-    (linhas.length > 40 ? `<tr><td colspan="7" class="text-slate-500 p-2">Mostrando 40 de ${linhas.length} sorteios avaliados.</td></tr>` : '');
+    (linhas.length > 40 ? `<tr><td colspan="9" class="text-slate-500 p-2">Mostrando 40 de ${linhas.length} sorteios avaliados.</td></tr>` : '');
+}
+
+// ---------------------------------------------------------------------
+// MODO 1º PRÊMIO — botão. Os números vêm do run JÁ CONGELADO no banco
+// (mesmo protocolo de hash/cutoff dos demais motores, auditável em
+// prediction_runs); o backend devolve também o "porquê" de cada milhar
+// (momentum e atraso do 1º prêmio) e as tendências detectadas — leitura
+// de movimento, não um padrão formal pronto.
+// ---------------------------------------------------------------------
+async function premio1UI() {
+  const btn = document.getElementById('btn-premio1');
+  const corpo = document.getElementById('premio1-corpo');
+  const rotulo = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Analisando movimento…';
+  corpo.classList.remove('hidden');
+  corpo.innerHTML = '<p class="text-xs text-slate-500">Lendo histórico, momentum e atraso do 1º prêmio…</p>';
+  try {
+    const r = await fetch('/api/premio1');
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.erro || 'Falha ao gerar as oportunidades.');
+    corpo.innerHTML = renderPremio1(d);
+  } catch (e) {
+    corpo.innerHTML = `<div class="bg-rose-500/10 border border-rose-500/30 p-4 rounded-xl text-xs text-rose-300">${e.message}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = rotulo;
+  }
+}
+
+function renderPremio1(d) {
+  if (!d.disponivel) {
+    return `<div class="bg-amber-500/10 border border-amber-500/30 p-4 rounded-xl text-xs text-amber-300">${d.motivo || 'Indisponível.'}</div>`;
+  }
+  const alvo = d.alvo || {};
+  const rotulo = `${alvo.dataAlvo || fmtData(alvo.dt) || '—'}` +
+    (alvo.sessaoAlvo ? ` · ${SESSAO_LABEL[alvo.sessaoAlvo] || alvo.sessaoAlvo}` : '');
+
+  const chips = (d.itens || []).map((it, i) => {
+    const detalhe = (it.digitos || []).map(dg =>
+      `${dg.posicao + 1}ª posição ${dg.digito} · prob. da rede ${fmtPct(dg.pIA)}` +
+      ` · momentum ${dg.momentum >= 0 ? '+' : ''}${dg.momentum.toFixed(3)}` +
+      ` · atraso ${dg.atraso == null ? 'nunca saiu' : dg.atraso + ' sorteios'}`).join(' | ');
+    const subindo = (it.digitos || []).filter(x => x.momentum > 0)
+      .sort((a, b) => b.momentum - a.momentum)[0];
+    const puxa = subindo
+      ? `<span class="text-[10px] text-emerald-400">↑ ${subindo.digito} ${subindo.momentum >= 0 ? '+' : ''}${subindo.momentum.toFixed(3)}</span>`
+      : '<span class="text-[10px] text-slate-500">sem dígito em alta</span>';
+    return `<div class="bg-dark-900 border border-slate-700 rounded-lg p-2.5 text-center"
+                 title="${detalhe.replace(/"/g, '&quot;')}">
+      <p class="text-[10px] text-slate-500 mono">#${i + 1}</p>
+      <p class="text-lg font-bold text-emerald-300 mono">${it.numero}</p>
+      ${puxa}
+    </div>`;
+  }).join('');
+
+  const tend = (d.tendencias || []).map(t => `
+    <div class="bg-dark-900 border border-slate-800 rounded-lg p-3">
+      <p class="text-[11px] font-bold text-slate-300 mb-1.5">${t.posicao + 1}ª posição — tendência</p>
+      ${t.digitos.map(x => `
+        <div class="flex justify-between gap-2 text-[11px] mono py-0.5">
+          <span class="text-emerald-300 font-bold">${x.digito}</span>
+          <span class="text-slate-400">momentum <b class="${x.momentum >= 0 ? 'text-emerald-400' : 'text-rose-400'}">${x.momentum >= 0 ? '+' : ''}${x.momentum.toFixed(3)}</b></span>
+          <span class="text-slate-500">atraso ${x.atraso == null ? '—' : x.atraso}</span>
+        </div>`).join('')}
+    </div>`).join('');
+
+  const bt = d.backtest;
+  const badge = bt ? `
+    <div class="bg-dark-900 border border-slate-800 rounded-lg p-3 text-[11px] text-slate-400 leading-relaxed">
+      <b class="text-slate-200">Backtest honesto deste motor</b> — walk-forward, ${bt.n} sorteios avaliados.<br>
+      1º prêmio entre os 10 milhares: <b class="text-slate-200">${fmtPct(bt.taxa1o)}</b>
+      <span class="text-slate-500">(IC95 ${bt.ic1o ? `${(bt.ic1o[0] * 100).toFixed(2)}%–${(bt.ic1o[1] * 100).toFixed(2)}%` : '—'})</span> ·
+      baseline aleatório <b class="text-slate-200">${fmtPct(bt.taxa1oAleatorio)}</b>
+      <span class="text-slate-500">(IC95 ${bt.ic1oAleatorio ? `${(bt.ic1oAleatorio[0] * 100).toFixed(2)}%–${(bt.ic1oAleatorio[1] * 100).toFixed(2)}%` : '—'})</span><br>
+      ≥1 prêmio: <b class="text-slate-200">${fmtPct(bt.taxaAlgum)}</b> vs aleatório <b class="text-slate-200">${fmtPct(bt.taxaAleatorio)}</b>
+      · lift <b class="text-slate-200">${bt.lift != null ? bt.lift.toFixed(2) + 'x' : '—'}</b>
+      · p-valor <b class="text-slate-200">${bt.pValor != null ? bt.pValor.toFixed(3) : '—'}</b>
+      <span class="text-slate-500">(o teste estatístico é sobre ≥1 prêmio)</span><br>
+      ${badgeVeredito(bt.veredito)}
+    </div>` : '<div class="bg-dark-900 border border-slate-800 rounded-lg p-3 text-[11px] text-slate-500">backtest indisponível (dados insuficientes)</div>';
+
+  const congelado = d.congelado
+    ? `congelado antes do sorteio · run <code class="mono text-cyan-400">#${d.congelado.runId}</code> · ${new Date(d.congelado.geradoEm).toLocaleString('pt-BR')}`
+    : '';
+
+  return `
+    <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+      <span class="text-slate-300">Alvo: <b class="text-cyan-400 mono">${rotulo}</b></span>
+      <span class="text-slate-500 mono text-[11px]">${congelado}</span>
+    </div>
+    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">${chips}</div>
+    <p class="text-[10px] text-slate-500">Passe o mouse sobre cada milhar para ver o dígito, a probabilidade da rede, o momentum e o atraso que sustentam a escolha.</p>
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">${tend}</div>
+    <p class="text-[10px] text-slate-400">Tendências lidas <b>só do histórico</b> (momentum = frequência da janela curta − janela longa; atraso = sorteios desde a última saída). Nada aqui olha o futuro.</p>
+    ${badge}
+    <p class="text-[10px] text-amber-300/80">⚠️ Sorteios são eventos aleatórios. Isto não garante acerto — o que é garantido é que os números foram congelados antes do sorteio e as taxas acima são o resultado real do walk-forward.</p>`;
 }
 
 function iniciarContagem() {
@@ -857,6 +989,7 @@ const IA_FASES = {
   features: 'extraindo features do histórico…',
   treino: 'treinando modelos (walk-forward por blocos)…',
   avaliacao: 'avaliando previsões contra o baseline aleatório…',
+  modelo_final: 'treinando o modelo final para as Previsões…',
   pronto: 'concluído ✓',
   erro: 'erro'
 };
@@ -950,6 +1083,34 @@ function renderIaRelatorio(r) {
   box.innerHTML = venceu
     ? `<b>⚠️ Descoberta estatística:</b> ao menos um modelo de IA superou o baseline aleatório com p&lt;0,05 em ${r.nAvaliacoes} avaliações (período ${r.periodo.de} → ${r.periodo.ate}). Isso <b>não é mágica</b>: é motivo para investigar enviesamento na fonte dos resultados. Repita o treino com outra semente antes de comemorar.`
     : `<b>Resultado honesto:</b> nenhum modelo de IA venceu o baseline aleatório com significância estatística em ${r.nAvaliacoes} avaliações (período ${r.periodo.de} → ${r.periodo.ate}). Isso é o esperado quando os sorteios são aleatórios (χ² p=0,094) — a IA não inventa padrão que não existe. Os números crus estão na tabela, sem maquiagem.`;
+
+  // --- modelo final: o produto que vira o 6º motor da aba Previsões
+  const mfBox = document.getElementById('ia-modelo-final');
+  const mf = r.modeloFinal;
+  if (mf && !mf.erro) {
+    const quando = mf.treinadoEm ? new Date(mf.treinadoEm).toLocaleString('pt-BR') : '—';
+    const janela = mf.maxTreino ? `janela de ${mf.maxTreino} sorteios` : 'janela recente';
+    const periodo = mf.periodo ? `${mf.periodo.de} → ${mf.periodo.ate}` : '—';
+    mfBox.className = 'p-4 rounded-xl text-xs border bg-cyan-500/10 border-cyan-500/30 text-cyan-200';
+    mfBox.innerHTML =
+      `<b>🧠 Modelo final treinado — 6º motor ativo nas Previsões.</b><br>` +
+      `Treinado em <b>${quando}</b> · ${janela} (${periodo}) · ` +
+      `série de <b>${mf.nSorteios}</b> sorteios · ${(mf.tempoMs / 1000).toFixed(1)}s.<br>` +
+      `Ele congela o top-10 do próximo sorteio junto com os 5 motores clássicos, e o cartão na aba ` +
+      `Previsões traz o <b>selo do walk-forward do ensemble</b> — a linha <i>IA · Ensemble</i> da tabela ` +
+      `abaixo. Se o veredito dela for "sem diferença significativa", é exatamente isso que o selo mostra.`;
+    mfBox.classList.remove('hidden');
+  } else if (mf && mf.erro) {
+    mfBox.className = 'p-4 rounded-xl text-xs border bg-amber-500/10 border-amber-500/30 text-amber-300';
+    mfBox.innerHTML = `<b>Modelo final NÃO foi treinado:</b> ${mf.erro} — as previsões seguem apenas ` +
+      `com os 5 motores clássicos (sem pesos não há 6º motor, e nada é inventado).`;
+    mfBox.classList.remove('hidden');
+  } else {
+    mfBox.className = 'p-4 rounded-xl text-xs border bg-slate-700/30 border-slate-600 text-slate-400';
+    mfBox.innerHTML = `<b>Sem modelo final nesta execução.</b> Este relatório é anterior à fase ` +
+      `<code class="mono">modelo_final</code> — clique em "Treinar modelos agora" para gerar os pesos do 6º motor.`;
+    mfBox.classList.remove('hidden');
+  }
 
   document.getElementById('ia-periodo').innerHTML =
     `Período avaliado: <b class="text-slate-200">${r.periodo.de} → ${r.periodo.ate}</b> · ` +
@@ -1268,8 +1429,14 @@ const ROADMAP = [
     desc: 'Coleta de lotece.com.br, importação com confirmação, correções auditadas, backup JSON.' },
   { fase: 'Fase 4', nome: 'Backtest walk-forward', status: 'IMPLEMENTADO',
     desc: 'Validação cronológica sem vazamento de futuro, IC de Wilson, teste de duas proporções contra aleatório.' },
-  { fase: 'Fase 5', nome: 'Motores: Frequência · Atraso · Markov · Combinado', status: 'IMPLEMENTADO',
+  { fase: 'Fase 4', nome: 'Motores: Frequência · Atraso · Markov · Combinado', status: 'IMPLEMENTADO',
     desc: 'Quatro motores + baseline aleatório reproduzível, todos medidos no Laboratório.' },
+  { fase: 'Fase 5', nome: 'Laboratório de IA + Monte Carlo de Banca', status: 'IMPLEMENTADO',
+    desc: 'Logística e MLP com backprop em JS puro, walk-forward anti-vazamento e veredito contra aleatório; Monte Carlo com Kelly, EV e meta/stop-loss.' },
+  { fase: 'Fase 5', nome: '6º motor: IA nas Previsões', status: 'IMPLEMENTADO',
+    desc: 'O ensemble treinado no Laboratório congela o top-10 junto com os 5 clássicos, com o selo do walk-forward impresso no cartão.' },
+  { fase: 'Fase 5', nome: '7º motor: Modo 1º Prêmio (Tendência)', status: 'IMPLEMENTADO',
+    desc: 'Botão que gera 10 milhares 100% focados no 1º prêmio: as redes decidem e a camada de tendência lê momentum e atraso do 1º prêmio. Congelado, auditável e com o veredito do walk-forward — sem padrão formal pronto.' },
   { fase: 'Fase 6', nome: 'Previsões congeladas + avaliação', status: 'IMPLEMENTADO',
     desc: 'Previsão gravada com hash antes do sorteio; avaliação automática quando o resultado oficial chega.' },
   { fase: 'Fase 1', nome: 'Análise estatística descritiva', status: 'IMPLEMENTADO',
@@ -1278,8 +1445,8 @@ const ROADMAP = [
     desc: 'Pré-visualização, revalidação no servidor e decisão explícita de sessão.' },
   { fase: 'Decisão', nome: 'Eras antigas da fonte (ordinal/horária)', status: 'AGUARDANDO',
     desc: '1.941 blocos de 2018-2021 com 2 sorteios/dia precisam de mapeamento decidido por gente — não por chute.' },
-  { fase: 'Fase 9+', nome: 'Bayes · Machine Learning · Monte Carlo', status: 'PLANEJADO',
-    desc: 'Só entram aqui quando existirem de verdade, com benchmark contra aleatório — como os atuais.' }
+  { fase: 'Fase 9+', nome: 'Bayes', status: 'PLANEJADO',
+    desc: 'Só entra aqui com benchmark real contra o baseline aleatório — mesma régua dos motores, da IA e do Monte Carlo.' }
 ];
 
 function renderRoadmap() {
